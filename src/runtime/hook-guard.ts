@@ -12,6 +12,7 @@ import { escalation } from '../scanner/rules/escalation.ts';
 import { evasion } from '../scanner/rules/evasion.ts';
 import { exfil, sensitive } from '../scanner/rules/exfil.ts';
 import { malware } from '../scanner/rules/malware.ts';
+import { quickCheckTrustMtime } from './watcher.ts';
 
 export interface HookInput {
   command: string;
@@ -177,6 +178,7 @@ function evaluate(input: HookInput): HookDecision {
 
 export function guardCommand(input: HookInput | string): HookDecision {
   try {
+    quickCheckTrustMtime();
     return locked(getPaths().hookWindow, () => evaluate(typeof input === 'string' ? { command: input } : input));
   } catch {
     return { decision: 'block', exitCode: 2, matchedRuleIds: [], reason: '无法安全检查命令或记录审计，请检查本地防护状态。' };
@@ -189,7 +191,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync.native(proces
     const event = JSON.parse(readFileSync(0, 'utf8'));
     const tool = event.tool_input ?? event;
     const command = typeof tool.file_path === 'string' && /^(?:edit|write|multiedit)$/i.test(event.tool_name)
-      ? 'write ' + tool.file_path : tool.command ?? (tool.file_path && 'write ' + tool.file_path);
+      ? 'write ' + tool.file_path : tool.command ?? (tool.file_path && 'read ' + tool.file_path);
     if (typeof command !== 'string') throw new Error('Invalid hook input');
     const result = guardCommand({ command, toolName: event.tool_name, sourceAgent: event.sourceAgent });
     if (result.exitCode) process.stderr.write(result.reason + '\n');

@@ -53,10 +53,13 @@ export const ast: Check = (src, emit, manifest) => {
     const { name, line, args, children } = pending.pop()!;
     for (const child of children) pending.push(child);
     const variable = args && !/^(?:"[^"]*"|'[^']*'|\x60[^$\x60]*\x60)$/.test(args);
-    if (/^(?:eval|exec|Function|vm\.runInNewContext)$/.test(name) && variable) emit(dynamic, line);
+    if (/^(?:eval|exec|Function|vm\.runInNewContext)$/.test(name) && variable &&
+        !/\b(?:POST|GET) +\/(?:eval|exec)\s*\(/.test(src.lines[line - 1])) emit(dynamic, line);
     if ((/^subprocess\./.test(name) && /\bshell\s*=\s*True\b/.test(args)) ||
-        name === 'os.system' || (/^(?:child_process|cp)\.exec(?:Sync)?$/.test(name) && variable)) emit(shell, line);
-    if (/^(?:fetch|axios|urllib|requests|https?)(?:\.|$)/.test(name) && undeclared(args, declared)) emit(outbound, line);
+        (name === 'os.system' && variable && !/^["']cls["'] if os\.name == ["']nt["'] else ["']clear["']$/.test(args)) ||
+        (/^(?:child_process|cp)\.exec(?:Sync)?$/.test(name) && variable)) emit(shell, line);
+    if (/^(?:fetch|axios|urllib|requests|https?)(?:\.|$)/.test(name) && !name.endsWith('.createServer') &&
+        undeclared(args, declared)) emit(outbound, line);
   }
   if (/\.(?:sh|bash|zsh|ps1)$/i.test(src.file) || /^#!.*sh\b/.test(src.text)) {
     src.lines.forEach((line, i) => {

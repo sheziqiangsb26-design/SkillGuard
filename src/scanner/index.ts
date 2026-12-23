@@ -4,7 +4,7 @@ import { availableParallelism } from 'node:os';
 import { MessageChannel, Worker, isMainThread, receiveMessageOnPort, workerData } from 'node:worker_threads';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { loadConfig } from '../core/config.ts';
-import { discoverSkillDirs, getPaths } from '../core/paths.ts';
+import { builtinClassifier, discoverSkillDirs, getPaths, hostLabels, pathKey, realDirectory } from '../core/paths.ts';
 import type { RuleHit, ScanReport, Whitelist } from '../core/types.ts';
 import { bloat, estimateTokens, profile, type Profile } from './bloat.ts';
 import { source, type Emit, type Source } from './evidence.ts';
@@ -12,12 +12,14 @@ import { ast } from './rules/ast.ts';
 import { escalation } from './rules/escalation.ts';
 import { evasion } from './rules/evasion.ts';
 import { exfil } from './rules/exfil.ts';
+import { industry, toxicFlow, type FlowFacts } from './rules/industry.ts';
 import { injection } from './rules/injection.ts';
 import { malware } from './rules/malware.ts';
 import { novel } from './rules/novel.ts';
 import { score } from './scorer.ts';
 
 export interface ScanOptions {
+  includeBuiltin?: boolean;
   /** Replace automatic discovery with these search roots. */
   roots?: string[];
   home?: string;
@@ -64,41 +66,50 @@ function children(root: string) {
 
 // Only bulk inventory uses metadata for assets. Trust verification and approval
 // keep the full byte digest and reject links even when their contents are not audited.
+type Inventory = Map<string, { hits: RuleHit[]; facts: FlowFacts }>;
 function inspect(skill: Skill, peers: Profile[], config: ReturnType<typeof settings>,
-  inventory?: Map<string, RuleHit[]>): ScanReport {
+  inventory?: Inventory, paths?: string[]) {
   const { dir, manifest, scope } = skill;
   const hash = createHash('sha256');
   const hits: RuleHit[] = [];
   let estimatedTokens = 0;
+  const flow: FlowFacts = {};
   const manifestHash = inventory && skill.bytes ? createHash('sha256').update(skill.bytes).digest('hex') : '';
 
-  function check(src: Source, path: string) {
+  function check(src: Source, path: string): FlowFacts {
     const allowed = config.paths.some(parent => {
       const rel = relative(parent, path);
       return !isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + sep);
     });
     if (allowed) {
       if (src === manifest) estimatedTokens = estimateTokens(src.text);
-      return;
+      return {};
     }
     const seen = new Set<string>();
+    let undeclaredLine: number | undefined;
     const emit: Emit = (rule, line) => {
       // Match whole literal lines only. Never interpret user strings as regular expressions.
       if (seen.has(rule.ruleId) || config.patterns.has(src.lines[line - 1])) return;
       seen.add(rule.ruleId);
+      if (rule.ruleId === 'SG-SUP-03') undeclaredLine = line;
       hits.push({ ...rule, file: src.file, line, snippet: src.snippet(line) });
     };
     if (src === manifest) estimatedTokens = bloat(src, emit, scope, peers, config.agents);
     for (const checkRule of [malware, exfil, evasion, injection, escalation, ast, novel]) {
       checkRule(src, emit, manifest);
     }
+    const facts = industry(src, manifest, emit, undeclaredLine);
+    if (facts.send && config.patterns.has(src.lines[facts.send.line - 1])) delete facts.send;
+    Object.assign(flow, facts);
+    return facts;
   }
 
   let manifestChecked = false;
-  function walk(folder: string, prefix = '', audit = true) {
-    for (const name of readdirSync(folder).sort()) {
-      const path = folder + sep + name;
-      const file = prefix + name;
+  function walk(folder: string, prefix = '', audit = true, names = readdirSync(folder).sort()) {
+    for (const entry of names) {
+      const name = entry.slice(entry.lastIndexOf('/') + 1);
+      const path = folder + sep + entry;
+      const file = prefix + entry;
       const stat = lstatSync(path);
       if (stat.isDirectory()) {
         const descend = audit && !excluded.has(name.toLowerCase());
@@ -129,18 +140,32 @@ function inspect(skill: Skill, peers: Profile[], config: ReturnType<typeof setti
         }
         const key = createHash('sha256').update(JSON.stringify([file, manifestHash])).update(bytes).digest('hex');
         const cached = inventory.get(key);
-        if (cached) hits.push(...cached.map(hit => ({ ...hit })));
-        else {
+        if (cached) {
+          hits.push(...cached.hits.map(hit => ({ ...hit })));
+          Object.assign(flow, cached.facts);
+        } else {
           const first = hits.length;
-          check(source(file, bytes.toString('utf8')), path);
-          inventory.set(key, hits.slice(first));
+          const facts = check(source(file, bytes.toString('utf8')), path);
+          inventory.set(key, { hits: hits.slice(first), facts });
         }
       }
     }
   }
-  walk(dir);
-  if (!manifestChecked) throw new Error('SKILL.md disappeared during scan');
-  const sha256 = hash.digest('hex');
+  walk(dir, '', true, paths);
+  return { manifestChecked, sha256: hash.digest('hex'), hits, estimatedTokens, flow };
+}
+
+type Inspection = ReturnType<typeof inspect>;
+function assemble(skill: Skill, parts: Inspection[]): ScanReport {
+  if (!parts.some(p => p.manifestChecked)) throw new Error('SKILL.md disappeared during scan');
+  const { dir, manifest } = skill;
+  const sha256 = parts.length === 1 ? parts[0].sha256 :
+    createHash('sha256').update(parts.map(p => p.sha256).join('')).digest('hex');
+  const estimatedTokens = parts.reduce((sum, p) => sum + p.estimatedTokens, 0);
+  const hits = parts.flatMap(part => part.hits);
+  const flow = Object.assign({}, ...parts.map(part => part.flow));
+  const toxic = toxicFlow(flow);
+  if (toxic) hits.push(toxic);
   const result = score(hits, estimatedTokens);
   if (!skill.bytes) {
     if (result.rating !== 'danger') result.rating = 'caution';
@@ -165,48 +190,87 @@ export function scanSkillDir(skillDir: string, options: ScanOptions = {}): ScanR
     const peer = manifestAt(other);
     if (peer) peers.push(peer.scope);
   }
-  return inspect(skill, peers, config);
+  const report = assemble(skill, [inspect(skill, peers, config)]);
+  report.origin = builtinClassifier(options.home)(dir) ? 'builtin' : 'third_party';
+  report.hostLabel = '第三方目录';
+  return report;
+}
+
+// Classify every actual skill target, including directory links under ordinary
+// user roots. Only manifest metadata is needed to count hidden skills.
+export function inventoryPaths(options: ScanOptions = {}) {
+  const config = settings(options);
+  const skills = new Map<string, { dir: string; origin: NonNullable<ScanReport['origin']>; hostLabel: string }>();
+  const classify = builtinClassifier(options.home);
+  const roots = options.roots?.map(path => ({ path, agent: 'extra' as const })) ?? discoverSkillDirs({
+    home: options.home, cwd: config.cwd, extraDirs: config.extraDirs, includeBuiltin: options.includeBuiltin,
+  });
+  for (const root of roots) {
+    const path = realpathSync.native(root.path);
+    const hostLabel = hostLabels[root.agent];
+    function add(dir: string) {
+      const builtin = classify(dir);
+      if (builtin && !options.includeBuiltin) return false;
+      if (!lstatSync(join(dir, 'SKILL.md'), { throwIfNoEntry: false })?.isFile()) return false;
+      const key = pathKey(dir);
+      if (!skills.has(key)) skills.set(key, { dir, origin: builtin ? 'builtin' : 'third_party', hostLabel });
+      return true;
+    }
+    if ((classify(path) && !options.includeBuiltin) || add(path)) continue;
+    for (const entry of readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
+      const child = join(path, entry.name);
+      const target = entry.isDirectory() ? child : entry.isSymbolicLink() ? realDirectory(child) : undefined;
+      if (target) add(target);
+    }
+  }
+  return { entries: [...skills.values()], config };
 }
 
 function discover(options: ScanOptions) {
-  const config = settings(options);
-  const skills = new Map<string, Skill>();
-  const roots = options.roots ?? discoverSkillDirs({
-    home: options.home, cwd: config.cwd, extraDirs: config.extraDirs,
-  }).map(d => d.path);
-  for (const root of roots) {
-    const path = realpathSync.native(root);
-    const single = manifestAt(path);
-    if (single) skills.set(path, single);
-    else for (const dir of children(path)) {
-      const skill = manifestAt(dir);
-      if (skill) skills.set(dir, skill);
-    }
-  }
-  return { list: [...skills.values()], config };
+  const { entries, config } = inventoryPaths(options);
+  const list = entries.map(({ dir }) => {
+    const skill = manifestAt(dir);
+    if (!skill) throw new Error('SKILL.md disappeared during scan');
+    return skill;
+  });
+  return { list, config, entries };
 }
 
-function scanLocal({ list, config }: ReturnType<typeof discover>) {
-  const peers = list.map(skill => skill.scope);
-  const inventory = new Map<string, RuleHit[]>();
-  return list.map(skill => inspect(skill, peers, config, inventory));
+// Split large packages at directory boundaries instead of making one worker
+// scan thousands of files while others sit idle. Use the same ordering and
+// digest partitions at every concurrency level. Single/trust scans never split.
+function partitions(dir: string) {
+  const entries: string[] = [];
+  function collect(prefix: string, depth: number) {
+    for (const entry of readdirSync(join(dir, prefix), { withFileTypes: true })) {
+      const file = prefix + entry.name;
+      if (entry.isDirectory() && excluded.has(entry.name.toLowerCase())) continue;
+      if (entry.isDirectory() && depth < 2) collect(file + '/', depth + 1);
+      else entries.push(file);
+    }
+  }
+  collect('', 0);
+  if (entries.length < 24) return [entries.sort()];
+  const groups: string[][] = Array.from({ length: 8 }, () => []);
+  entries.sort().forEach((file, i) => groups[i % groups.length].push(file));
+  return groups;
 }
 
 interface Batch {
   config: ReturnType<typeof settings>;
   profiles: Profile[];
-  targets: { dir: string; index: number }[];
+  targets: { dir: string; index: number; part: number; paths: string[] }[];
 }
 
 // Preserve global conflict detection: every thread sees the same profiles and
 // replaces its own profile by identity, as in the synchronous implementation.
 function scanBatch({ config, profiles, targets }: Batch) {
-  const inventory = new Map<string, RuleHit[]>();
-  return targets.map(({ dir, index }) => {
+  const inventory: Inventory = new Map();
+  return targets.map(({ dir, index, paths }) => {
     const skill = manifestAt(dir);
     if (!skill) throw new Error('SKILL.md disappeared during scan');
     skill.scope = profiles[index];
-    return inspect(skill, profiles, config, inventory);
+    return inspect(skill, profiles, config, inventory, paths);
   });
 }
 
@@ -228,13 +292,13 @@ function startBatch(batch: Batch) {
   const ready = new Int32Array(new SharedArrayBuffer(4));
   const thread = new Worker(new URL(import.meta.url), {
     workerData: { skillguardBatch: batch, ready, port: port2 }, transferList: [port2],
-    execArgv: process.execArgv.filter(arg => !arg.startsWith('--input-type')),
+    execArgv: process.execArgv.filter(arg => arg === '--experimental-strip-types'),
   });
   // Errors during module startup cannot be sent by scanBatch. A bounded wait
   // protects the caller if a worker fails before it can post its message.
   thread.once('error', () => { port1.close(); });
   return {
-    collect(): ScanReport[] {
+    collect(): Inspection[] {
       if (Atomics.wait(ready, 0, 0, 30000) === 'timed-out') throw new Error('Inventory batch timeout');
       const result = receiveMessageOnPort(port1)?.message;
       if (result instanceof Error) throw result;
@@ -247,30 +311,41 @@ function startBatch(batch: Batch) {
 
 export function scanAllInstalledSkills(options: ScanOptions = {}): ScanReport[] {
   const state = discover(options);
+  const reports = scanInventory(state, options);
+  return reports.map((report, index) => {
+    const { origin, hostLabel } = state.entries[index];
+    return { ...report, origin, hostLabel };
+  });
+}
+
+function scanInventory(state: ReturnType<typeof discover>, options: ScanOptions) {
   const { list, config } = state;
-  const count = Math.min(8, availableParallelism(), options.parallelism ?? 8, Math.floor(list.length / 12));
-  if (!isMainThread || !Number.isInteger(count) || count < 2) return scanLocal(state);
+  const requested = Math.min(8, availableParallelism(), options.parallelism ?? 8, Math.floor(list.length / 8));
+  const count = isMainThread && Number.isInteger(requested) && requested > 1 ? requested : 1;
   const profiles = list.map(skill => skill.scope);
   const batches: Batch[] = Array.from({ length: count }, () => ({ config, profiles, targets: [] }));
-  const groups = new Map<string, Batch>();
+  const groups = new Map<string, number>();
+  const parts: Inspection[][] = list.map(() => []);
   list.forEach(({ dir }, index) => {
-    // Keep copies of a package together to reuse byte-identical findings.
     const name = basename(dir);
-    const batch = groups.get(name) ?? batches[groups.size % count];
-    groups.set(name, batch);
-    batch.targets.push({ dir, index });
+    const first = groups.get(name) ?? groups.size;
+    groups.set(name, first);
+    partitions(dir).forEach((paths, part) => {
+      batches[(first + part) % count].targets.push({ dir, index, part, paths });
+    });
   });
   const active = batches.filter(batch => batch.targets.length);
-  if (active.length === 1) return scanLocal(state);
-  const reports: ScanReport[] = [];
   const jobs: ReturnType<typeof startBatch>[] = [];
   try {
     for (const batch of active.slice(1)) jobs.push(startBatch(batch));
     for (const [i, batch] of active.entries()) {
       const rows = i === 0 ? scanBatch(batch) : jobs[i - 1].collect();
-      rows.forEach((report, j) => { reports[batch.targets[j].index] = report; });
+      rows.forEach((result, j) => {
+        const { index, part } = batch.targets[j];
+        parts[index][part] = result;
+      });
     }
-    return reports;
+    return list.map((skill, index) => assemble(skill, parts[index]));
   } finally {
     for (const job of jobs) job.close();
   }

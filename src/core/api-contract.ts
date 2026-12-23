@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { canaryLabel, canaryProfilesSchema } from './config.ts';
 import type {
   AuditEntry, CanaryRunResult, DistillRuleCard, QuarantineItem, RuleHit, ScanReport, Whitelist,
 } from './types.ts';
@@ -19,6 +20,7 @@ export const ruleHitSchema = z.strictObject({
 }) satisfies z.ZodType<RuleHit>;
 
 export const scanReportSchema = z.strictObject({
+  origin: z.enum(['third_party', 'builtin']).optional(), hostLabel: text.optional(),
   id: text, skillName: text, sourcePath: text, sha256: digest, scannedAt: timestamp, rating,
   securityScore: score, efficiencyScore: score, estimatedTokens: count,
   summaryPoints: z.array(text).max(3), hits: z.array(ruleHitSchema),
@@ -42,6 +44,7 @@ export const whitelistSchema = z.strictObject({
 }) satisfies z.ZodType<Whitelist>;
 
 export const canarySchema = z.strictObject({
+  mode: z.enum(['api', 'session_blind']).optional(), profileName: text.optional(), assistedFlag: z.boolean().optional(),
   runId: text, timestamp, modelLabel: text, status: z.enum(['normal', 'drift', 'suspected_downgrade']),
   totalScore: score, avgTtftMs: z.number().nonnegative(), tokensPerSec: z.number().nonnegative(),
   summary: text, probeDetails: z.array(z.strictObject({
@@ -61,6 +64,7 @@ export const API_PATHS = {
   approve: '/api/quarantine/:id/approve', purge: '/api/quarantine/:id/purge',
   audit: '/api/audit', whitelist: '/api/whitelist',
   canaryHistory: '/api/canary/history', canaryRun: '/api/canary/run',
+  watcherStatus: '/api/watcher/status', canaryProfiles: '/api/canary/profiles',
   analyze: '/api/distill/analyze', preview: '/api/distill/preview',
   apply: '/api/distill/apply', rollback: '/api/distill/rollback',
 } as const;
@@ -78,15 +82,21 @@ const selection = z.strictObject({ cards, targetPath: text });
 const events = z.array(auditEntrySchema);
 const reports = z.array(scanReportSchema);
 const paths = API_PATHS;
+const scope = z.strictObject({ includeBuiltin: z.boolean().optional() }).optional();
+export const watchAlertSchema = z.strictObject({
+  path: text, ruleId: z.enum(['SG-SHD-02', 'UNREGISTERED']), isRedline: z.literal(true),
+  severity: z.literal('critical'), reason: text,
+});
 
 // Requests include route parameters. The server must take :id from the URL.
 export const API_CONTRACT = {
-  overview: route('GET', paths.overview, empty, z.strictObject({
+  overview: route('GET', paths.overview, scope, z.strictObject({
+    watcherAlerts: count.optional(), builtinHiddenCount: count.optional(),
     totalSkills: count, ratingCounts: z.record(rating, count), quarantinePending: count,
     ledgerIntact: z.boolean(), lastCanary: canarySchema.nullable(),
   })),
-  skills: route('GET', paths.skills, empty, reports),
-  scan: route('POST', paths.scan, empty, z.strictObject({
+  skills: route('GET', paths.skills, scope, reports),
+  scan: route('POST', paths.scan, scope, z.strictObject({
     scanned: count, durationMs: z.number().nonnegative(), reports,
   })),
   quarantine: route('GET', paths.quarantine, empty, z.array(quarantineItemSchema)),
@@ -101,7 +111,14 @@ export const API_CONTRACT = {
   whitelist: route('GET', paths.whitelist, empty, whitelistSchema),
   updateWhitelist: route('POST', paths.whitelist, whitelistSchema.partial(), whitelistSchema),
   canaryHistory: route('GET', paths.canaryHistory, empty, z.array(canarySchema)),
-  canaryRun: route('POST', paths.canaryRun, z.strictObject({ modelLabel: text.optional() }).optional(), canarySchema),
+  watcherStatus: route('GET', paths.watcherStatus, empty, z.strictObject({
+    running: z.boolean(), lastCheckedAt: timestamp.nullable(), alerts: z.array(watchAlertSchema),
+  })),
+  canaryProfiles: route('GET', paths.canaryProfiles, empty, canaryProfilesSchema),
+  updateCanaryProfiles: route('POST', paths.canaryProfiles, canaryProfilesSchema, canaryProfilesSchema),
+  canaryRun: route('POST', paths.canaryRun, z.strictObject({
+    modelLabel: canaryLabel.optional(), profile: canaryLabel.optional(),
+  }).optional(), canarySchema),
   analyze: route('POST', paths.analyze, z.strictObject({ skillDir: text }), cards),
   preview: route('POST', paths.preview, selection, z.strictObject({ diff: z.string(), targetPath: text, estimatedTokens: count })),
   apply: route('POST', paths.apply, selection, ok.extend({ backupPath: text, targetPath: text })),

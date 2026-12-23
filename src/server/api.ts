@@ -6,13 +6,14 @@ import { z } from 'zod';
 import { watchdog } from '../audit/watchdog.ts';
 import { loadCanaryHistory, runCanary, type CanaryOptions } from '../canary/runner.ts';
 import { API_CONTRACT, type ApiEndpoint, type ApiRequest, type ApiResponse } from '../core/api-contract.ts';
-import { getWhitelist, updateWhitelist } from '../core/config.ts';
+import { getWhitelist, loadConfig, saveConfig, updateWhitelist } from '../core/config.ts';
 import { within } from '../core/storage.ts';
 import type { QuarantineItem, ScanReport } from '../core/types.ts';
 import { analyzeSkill } from '../distill/extractor.ts';
 import { applyDistill, previewDistill, rollbackDistill } from '../distill/writer.ts';
 import { approve, fetchToQuarantine, listQuarantineItems, purge } from '../quarantine/manager.ts';
-import { scanAllInstalledSkills, type ScanOptions } from '../scanner/index.ts';
+import { inventoryPaths, scanAllInstalledSkills, type ScanOptions } from '../scanner/index.ts';
+import { getWatcherStatus } from '../runtime/watcher.ts';
 
 export const API_HOST = '127.0.0.1';
 export const API_PORT = 4319;
@@ -50,28 +51,44 @@ type DomainResponses = {
 type HandlerResult<K extends ApiEndpoint> = K extends keyof DomainResponses ? DomainResponses[K] : ApiResponse<K>;
 type Handlers = { [K in ApiEndpoint]: (input: ApiRequest<K>) => HandlerResult<K> | Promise<HandlerResult<K>> };
 function makeHandlers(options: ApiOptions): Handlers {
-  let reports: ScanReport[] | undefined;
-  const skills = () => reports ??= scanAllInstalledSkills(options.scan);
+  const cache = new Map<boolean, ScanReport[]>();
+  let hidden: number | undefined;
+  function invalidate() {
+    cache.clear();
+    hidden = undefined;
+  }
+  function skills(input?: { includeBuiltin?: boolean }) {
+    const includeBuiltin = input?.includeBuiltin === true;
+    if (!cache.has(includeBuiltin)) cache.set(includeBuiltin, scanAllInstalledSkills({ ...options.scan, includeBuiltin }));
+    return cache.get(includeBuiltin)!;
+  }
   return {
-    overview: () => {
-      const all = skills();
+    overview: input => {
+      const all = skills(input);
+      const builtinHiddenCount = input?.includeBuiltin ? 0 :
+        (hidden ??= inventoryPaths({ ...options.scan, includeBuiltin: true }).entries.filter(item => item.origin === 'builtin').length);
       const ratingCounts = { excellent: 0, good: 0, caution: 0, danger: 0 };
       for (const report of all) ratingCounts[report.rating]++;
       return {
-        totalSkills: all.length, ratingCounts,
+        totalSkills: all.length, ratingCounts, builtinHiddenCount, watcherAlerts: getWatcherStatus().alerts.length,
         quarantinePending: listQuarantineItems().filter(item => item.status === 'quarantined').length,
         ledgerIntact: watchdog().intact, lastCanary: loadCanaryHistory().at(-1) ?? null,
       };
     },
     skills,
-    scan: () => {
+    scan: input => {
       const started = performance.now();
-      reports = scanAllInstalledSkills(options.scan);
+      invalidate();
+      const reports = skills(input);
       return { scanned: reports.length, durationMs: performance.now() - started, reports };
     },
     quarantine: listQuarantineItems,
     fetch: input => fetchToQuarantine(input.source),
-    approve: input => approve(input.id, input.targetDir, { force: input.force }),
+    approve: input => {
+      const result = approve(input.id, input.targetDir, { force: input.force });
+      invalidate();
+      return result;
+    },
     purge: input => purge(input.id),
     audit: () => {
       const { intact, entries, tamperedAtSeq, anomalies } = watchdog();
@@ -80,10 +97,13 @@ function makeHandlers(options: ApiOptions): Handlers {
     whitelist: getWhitelist,
     updateWhitelist: changes => {
       const whitelist = updateWhitelist(changes);
-      reports = undefined;
+      invalidate();
       return whitelist;
     },
     canaryHistory: loadCanaryHistory,
+    watcherStatus: getWatcherStatus,
+    canaryProfiles: () => loadConfig().canaryProfiles ?? [],
+    updateCanaryProfiles: profiles => saveConfig({ ...loadConfig(), canaryProfiles: profiles }).canaryProfiles!,
     canaryRun: input => runCanary({ ...options.canary, ...input }),
     analyze: input => analyzeSkill(input.skillDir, options.scan),
     preview: input => previewDistill(input.cards, input.targetPath),
@@ -183,7 +203,7 @@ function createApiServer(options: ApiOptions) {
         throw new HttpError(403, '只接受本机看板的同源请求。');
       }
       if (!request.url?.startsWith('/') || request.url.startsWith('//')) throw new HttpError(400, '请求地址无效。');
-      const { pathname } = new URL(request.url, origin);
+      const { pathname, searchParams } = new URL(request.url, origin);
       if (pathname !== '/api' && !pathname.startsWith('/api/')) {
         await serveWeb(request, response, webDir, pathname);
         return;
@@ -195,6 +215,9 @@ function createApiServer(options: ApiOptions) {
         found = true;
         if (request.method !== route.method) continue;
         let input = route.method === 'POST' ? await body(request) : undefined;
+        if (route.key === 'overview' || route.key === 'skills') {
+          input = { includeBuiltin: searchParams.get('includeBuiltin') === 'true' };
+        }
         if (match[1] !== undefined) {
           const id = decodeURIComponent(match[1]);
           if (!z.uuid().safeParse(id).success) throw new HttpError(400, '隔离项 ID 无效。');

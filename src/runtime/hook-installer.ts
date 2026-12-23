@@ -57,11 +57,11 @@ function change(path: string, install: boolean) {
     const cmd = command();
     const other = groups.filter(group => {
       const children = group.hooks;
-      return !(group.matcher === 'Bash|Shell|PowerShell|Write|Edit|MultiEdit' &&
+      return !(['Bash|Shell|PowerShell|Write|Edit|MultiEdit', 'Bash|Shell|PowerShell|Write|Edit|MultiEdit|Read'].includes(String(group.matcher)) &&
         Array.isArray(children) && children.length === 1 && children[0]?.type === 'command' && children[0]?.command === cmd);
     });
     if (install) other.push({
-      matcher: 'Bash|Shell|PowerShell|Write|Edit|MultiEdit', hooks: [{ type: 'command', command: cmd }],
+      matcher: 'Bash|Shell|PowerShell|Write|Edit|MultiEdit|Read', hooks: [{ type: 'command', command: cmd }],
     });
     if (!install && other.length === groups.length) return { changed: false, backupPath: undefined };
     const { backupPath, mode } = backup(target, original);

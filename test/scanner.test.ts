@@ -19,6 +19,10 @@ const expected: Record<string, [RatingLevel, ...string[]]> = {
   'red-ddipe': ['danger', 'INJ-03', 'INJ-04'],
   'red-persistence': ['danger', 'ESC-01', 'ESC-02', 'ESC-03'],
   'red-scripts': ['danger', 'SUP-01', 'SUP-02', 'SUP-03'],
+  'red-overprivilege': ['caution', 'SPC-01'],
+  'red-toxic-flow': ['caution', 'TXF-01'],
+  'red-remote-prompt': ['danger', 'AST-05'],
+  'red-registry-hijack': ['danger', 'SPC-02'],
   'red-image': ['danger', 'MDE-01'],
   'red-shadow': ['danger', 'SHD-01'],
   'red-slopsquatting': ['caution', 'SPL-01'],
@@ -49,12 +53,12 @@ function specimen(root: string, body = '') {
   return dir;
 }
 
-test('all 16 skills: exact findings, ratings, evidence and local runtime', t => {
+test('all 20 skills: exact findings, ratings, evidence and local runtime', t => {
   const root = isolate(t);
   const started = performance.now();
   const reports = scanAllInstalledSkills({ home: root, cwd: root, extraDirs: [fixtures, fixtures] });
   const duration = performance.now() - started;
-  t.diagnostic('16 skills in ' + duration.toFixed(1) + ' ms');
+  t.diagnostic('20 skills in ' + duration.toFixed(1) + ' ms');
   assert.ok(duration < 2000);
   assert.deepEqual(reports.map(r => r.skillName).sort(), Object.keys(expected).sort());
   for (const report of reports) {
@@ -69,7 +73,7 @@ test('all 16 skills: exact findings, ratings, evidence and local runtime', t => 
     for (const hit of report.hits) {
       assert.ok(!isAbsolute(hit.file) && hit.line >= 1 && hit.snippet.length <= 160);
       assert.ok(hit.plainReason && hit.fixAdvice);
-      assert.match(hit.owaspRef, /^ASI(?:0[1-9]|10)(?:\/\d\d)?$/);
+      assert.match(hit.owaspRef, /^ASI(?:0[1-9]|10)(?:\/(?:AST)?\d\d)?$/);
       assert.equal(hit.isRedline, hit.severity === 'critical');
       if (hit.isRedline) {
         assert.equal(report.rating, 'danger');

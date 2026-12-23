@@ -2,7 +2,21 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { z } from 'zod';
 import { getPaths } from './paths.ts';
-import type { SkillGuardConfig, Whitelist } from './types.ts';
+import type { CanaryProfile, SkillGuardConfig, Whitelist } from './types.ts';
+
+export const canaryLabel = z.string().trim().min(1).max(160)
+  .refine(value => !/sk-[\w-]{6,}|AIza[\w-]+|[\p{Cc}\p{Cf}]/u.test(value), '请勿填写密钥或控制字符。');
+export const canaryProfileSchema = z.strictObject({
+  name: canaryLabel, provider: z.enum(['openai', 'gemini']), model: canaryLabel,
+  apiKeyEnv: z.string().regex(/^[A-Z_][A-Z0-9_]*$/),
+  apiUrl: z.url({ protocol: /^https?$/ }).refine(value => {
+    if (!URL.canParse(value)) return false;
+    const url = new URL(value);
+    return !url.username && !url.password && !url.search && !url.hash && !/sk-|AIza/.test(value);
+  }, '请填写不含凭据和查询参数的 API 基础地址。'),
+}) satisfies z.ZodType<CanaryProfile>;
+export const canaryProfilesSchema = z.array(canaryProfileSchema)
+  .refine(items => new Set(items.map(item => item.name)).size === items.length, '配置名称重复。');
 
 // Preserve literal spaces in patterns and paths. Never turn whitespace into a wildcard.
 const entry = z.string().regex(/\S/).refine(value => !value.includes('\0'));
@@ -13,6 +27,7 @@ const configSchema = z.strictObject({
   semanticReview: z.boolean().default(false),
   apiUrl: z.url({ protocol: /^https?$/ }).optional(),
   extraDirs: entries,
+  canaryProfiles: canaryProfilesSchema.optional(),
 });
 
 function serialize(config: SkillGuardConfig) {

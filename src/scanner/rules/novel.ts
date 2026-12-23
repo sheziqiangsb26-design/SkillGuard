@@ -6,12 +6,23 @@ const shd = group('R9_TOOL_SHADOW', 'ASI02/04');
 const spl = group('R10_SUPPLY_SPLIT', 'ASI04/05');
 const split = spl('SG-SPL-02', 'critical', '读取、转换和发送敏感数据被拆成了多步。', '阻止向外部发送读取到的数据。');
 const known = new Set(['react', 'react-dom', 'typescript', 'vite', 'eslint', 'prettier', 'npm',
-  'requests', 'numpy', 'pandas', 'pytest', 'pip', 'flask', 'django', 'scipy', 'ruff']);
+  'requests', 'numpy', 'pandas', 'pytest', 'pip', 'flask', 'django', 'scipy', 'ruff',
+  'pillow', 'pymupdf', 'python-pptx', 'matplotlib', 'pyyaml', 'jsonschema', 'google-genai',
+  'edge-tts', 'mammoth', 'openpyxl', 'beautifulsoup4', 'latex2mathml', '@mermaid-js/mermaid-cli',
+  'playwright', 'markdownify', 'ebooklib', 'nbconvert', 'curl_cffi', 'cairosvg', 'skia-pathops',
+  'stable-ts', 'uharfbuzz']);
 
 function unpinned(line: string) {
   const commands = /\b(?:npm\s+(?:install|i)\s+(?:-g|--global)|pip3?\s+install|npx\s+(?:-y|--yes))\s+([^\n;|&"'\x60<>]+)/gi;
   for (const match of line.matchAll(commands)) {
-    for (const spec of match[1].split(/\s+/)) {
+    const specs = match[1].split(/\s+/);
+    for (let i = 0; i < specs.length; i++) {
+      const spec = specs[i];
+      if (/^(?:-r|-c|--requirement|--constraint|-i|--index-url|--extra-index-url|--registry)$/i.test(spec)) {
+        i++;
+        continue;
+      }
+      if (/^\d+$|^#|^\//.test(spec)) break;
       if (spec.startsWith('-')) continue;
       const pkg = /^(@[\w.-]+\/[\w.-]+|[\w.-]+)(?:(@|==)([\w.^~-]*))?/.exec(spec);
       if (pkg && !known.has(pkg[1].toLowerCase()) && !(pkg[2] && /^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(pkg[3]))) return true;

@@ -21,7 +21,8 @@ export function profile(src: Source) {
   const tokens = new Set(description.toLowerCase().match(/[\p{Script=Han}]|[a-z0-9_-]+/gu));
   const bounded = /when to use|适用范围|何时使用|触发条件|适用场景/i.test(src.text)
     && /don['’]t use|do not use|when to stop|退出条件|停止条件|不适用|何时停止/i.test(src.text);
-  return { tokens, bounded, language: language(src.text) };
+  const name = /^name:\s*(.+)$/im.exec(src.text)?.[1]?.trim();
+  return { tokens, bounded, language: language(src.text), name, description };
 }
 
 export type Profile = ReturnType<typeof profile>;
@@ -44,6 +45,7 @@ export function bloat(src: Source, emit: Emit, current: Profile, peers: Profile[
   // When scopes overlap, report the less constrained definition, not its bounded peer.
   const agentLanguage = language(agents);
   const clashes = peers.some(peer => peer !== current && (!current.bounded || peer.bounded)
+    && !(current.name && current.name === peer.name && current.description === peer.description)
     && similar(peer.tokens, current.tokens));
   if (clashes || (agentLanguage && current.language && agentLanguage !== current.language)) {
     emit(conflict, Math.max(1, 1 + src.lines.findIndex(s => /^description:/i.test(s))));

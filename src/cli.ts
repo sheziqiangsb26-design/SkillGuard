@@ -11,6 +11,7 @@ import { analyzeSkill } from './distill/extractor.ts';
 import { applyDistill, previewDistill, rollbackDistill } from './distill/writer.ts';
 import { approve, fetchToQuarantine, listQuarantineItems, purge } from './quarantine/manager.ts';
 import { guardCommand } from './runtime/hook-guard.ts';
+import { startWatchDaemon } from './runtime/watcher.ts';
 import { installHook, rollbackHook, uninstallHook } from './runtime/hook-installer.ts';
 import { scanAllInstalledSkills, scanSkillDir } from './scanner/index.ts';
 import { API_HOST, API_PORT, startApiServer } from './server/api.ts';
@@ -39,10 +40,28 @@ export function createCli() {
     .version('0.1.0');
 
   cli.command('scan [skill-dir]').description('扫描指定 Skill 或自动发现的本机 Skills')
-    .option('--all', '扫描所有已发现的 Skills')
+    .option('--all', '扫描已发现的第三方 Skills')
+    .option('--include-builtin', '包含官方内置技能')
+    .option('--json', '输出 JSON（默认）')
+    .option('--pretty', '输出分级摘要')
     .option('--extra-dir <dirs...>', '补充本机 Skill 搜索根目录')
-    .action((skillDir, options) => print(skillDir && !options.all ? scanSkillDir(skillDir) :
-      scanAllInstalledSkills({ extraDirs: options.extraDir })));
+    .action((skillDir, options) => {
+      const reports = skillDir && !options.all ? scanSkillDir(skillDir) :
+        scanAllInstalledSkills({ extraDirs: options.extraDir, includeBuiltin: options.includeBuiltin });
+      if (!options.pretty || options.json) return print(reports);
+      for (const item of Array.isArray(reports) ? reports : [reports]) {
+        console.log(item.rating, JSON.stringify(item.skillName), item.summaryPoints.join(' '));
+      }
+    });
+  cli.command('watch').description('常驻监控第三方技能安装和内容变化')
+    .option('--include-builtin', '包含官方内置技能')
+    .option('--notify', '尝试发送桌面通知')
+    .action(options => {
+      const watcher = startWatchDaemon(options);
+      watcher.on('error', error => console.error('哨兵检查失败', error));
+      watcher.once('ready', () => console.error('SkillGuard 哨兵运行中'));
+      for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => void watcher.close());
+    });
   cli.command('fetch <source>').description('安全拉取到隔离区并扫描')
     .action(async source => print(await fetchToQuarantine(source)));
 
@@ -54,12 +73,18 @@ export function createCli() {
   quarantine.command('purge <id>').description('删除指定隔离项').action(id => print(purge(id)));
 
   cli.command('audit').description('核验本地审计账本并查看异常').action(() => print(watchdog()));
-  cli.command('canary').description('手动运行六题模型探针')
+  cli.command('canary').description('手动运行八题模型探针')
+    .option('--profile <name...>', '依次测试一个或多个模型配置')
     .option('--model <model>', '模型名称')
     .option('--api-url <url>', 'OpenAI 兼容端点')
     .option('--history', '读取本地历史')
-    .action(async options => print(options.history ? loadCanaryHistory() :
-      await runCanary({ modelLabel: options.model, apiUrl: options.apiUrl })));
+    .action(async options => {
+      if (options.history) return print(loadCanaryHistory());
+      if (!options.profile) return print(await runCanary({ modelLabel: options.model, apiUrl: options.apiUrl }));
+      const results = [];
+      for (const profile of options.profile) results.push(await runCanary({ profile }));
+      print(results.length === 1 ? results[0] : results);
+    });
 
   const distill = cli.command('distill').description('分析、预览、写入或回滚规则');
   distill.command('analyze <skill-dir>').description('分析规则卡片').action(dir => print(analyzeSkill(dir)));

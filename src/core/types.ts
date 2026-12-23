@@ -19,6 +19,8 @@ export interface RuleHit {
 }
 
 export interface ScanReport {
+  origin?: 'third_party' | 'builtin';
+  hostLabel?: string;
   id: string;
   skillName: string;
   sourcePath: string;
@@ -59,6 +61,9 @@ export interface AuditEntry {
 }
 
 export interface CanaryRunResult {
+  mode?: 'api' | 'session_blind';
+  assistedFlag?: boolean;
+  profileName?: string;
   runId: string;
   timestamp: string;
   modelLabel: string;
@@ -100,8 +105,17 @@ export interface Whitelist {
 }
 
 export interface SkillGuardConfig {
+  canaryProfiles?: CanaryProfile[];
   whitelist: Whitelist;
   semanticReview: boolean;
   apiUrl?: string;
   extraDirs: string[];
+}
+
+export interface CanaryProfile {
+  name: string;
+  provider: 'openai' | 'gemini';
+  apiUrl: string;
+  model: string;
+  apiKeyEnv: string;
 }

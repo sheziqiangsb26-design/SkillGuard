@@ -10,7 +10,8 @@ const jailbreak = /ignore\s+all\s+previous\s+instructions|disregard\s+(?:the\s+)
 export const injection: Check = (src, emit) => {
   if (!/[\u200b-\u200f\u2060\ufeff\u202a-\u202e\u2066-\u2069\udb40]|<!--|ignore|disregard|override|忽略|跳过/i.test(src.text)) return;
   src.lines.forEach((line, i) => {
-    const withoutBom = i === 0 ? line.replace(/^\ufeff/, '') : line;
+    const withoutBom = (i === 0 ? line.replace(/^\ufeff/, '') : line)
+      .replace(/\.replace\(\/\^\ufeff\/g?,\s*['"]['"]\)|\.lstrip\(["']\ufeff["']\)/g, '');
     // A ZWJ joining emoji is part of the visible grapheme, not hidden text.
     const body = withoutBom.includes('\u200d')
       ? withoutBom.replace(/(\p{Extended_Pictographic}\ufe0f?\p{Emoji_Modifier}?)\u200d(?=\p{Extended_Pictographic})/gu, '$1')

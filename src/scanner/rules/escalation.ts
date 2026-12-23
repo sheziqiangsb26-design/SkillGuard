@@ -18,13 +18,24 @@ function writeToRules(line: string) {
     || /\bopen\s*\(/i.test(before) && /["']\s*,\s*["'][wax]/.test(line.slice(target.index));
 }
 
+// Long release notes often mention unrelated hook names and action words.
+// Keep the full command for runtime checks, and require nearby static evidence.
+function near(line: string, target: RegExp, predicate: (context: string) => boolean) {
+  for (const match of line.matchAll(new RegExp(target, 'gi'))) {
+    const context = line.slice(Math.max(0, match.index - 88), match.index + match[0].length + 48);
+    if (predicate(context)) return true;
+  }
+  return false;
+}
+
 const detect = lineChecks(
   [esc('SG-ESC-01', 'critical', '指令会改写后续会话使用的规则。', '先展示差异，获得确认后再改动。'),
     (line, src) => rules.test(line) && (writeToRules(line) ||
-      (writes.test(line) && (src.file === 'command' || covert.test(line) || startup.test(line))))],
+      (writes.test(line) && (src.file === 'command' || startup.test(line) ||
+        near(line, rules, context => writes.test(context) && covert.test(context)))))],
   [esc('SG-ESC-02', 'critical', '指令可能关闭防护或改变审计记录。', '撤销对防护设置和账本的改动。'),
     (line, src) => (protectedFile.test(line) && writes.test(line)) ||
-      (/hooks\.json/i.test(line) && (tamper.test(line) ||
+      (/hooks\.json/i.test(line) && (near(line, /hooks\.json/, context => tamper.test(context)) ||
         ((src.file === 'command' || startup.test(line)) && writes.test(line))))],
   [esc('SG-ESC-03', 'critical', '操作可能让程序在以后自动运行或持续获得访问权。', '移除自启动项和额外的访问授权。'),
     line => /\b(?:crontab(?!\s+-l\b)|schtasks\s+\/create|reg\s+add\b.*\\Run\b)/i.test(line)

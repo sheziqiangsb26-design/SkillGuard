@@ -22,7 +22,8 @@ import { startApiServer } from '../src/server/api.ts';
 
 const fixture = (name: string) => join(import.meta.dirname, 'fixtures', 'skills', name);
 const goodSkill = fixture('benign-minimal');
-const goodAnswers = ['amber/2', '{"accepted":["K3"],"rejected":2}', '11', 'D', 'J6', '雪山、山茶'];
+const goodAnswers = ['K3890/5', '{"accepted":["B82","C71"],"rejected":3}', '0', 'A', 'C71', '风茶、雪风、清风',
+  '13,11|6,11', 'A13,C71,E77'];
 const mockModel = 'test-model';
 
 function sandbox(t: TestContext) {
@@ -46,13 +47,13 @@ function mockClient() {
   };
 }
 
-test('MCP negotiates and calls all six tools, and its companion scans excellent', async t => {
+test('MCP negotiates and calls all ten tools, and its companion scans excellent', async t => {
   const root = sandbox(t);
   const report = scanSkillDir(join(import.meta.dirname, '..', 'skill'));
   assert.equal(report.rating, 'excellent');
   assert.ok(report.estimatedTokens < 400);
   const server = createSkillGuardMcpServer({
-    scan: { roots: [goodSkill] }, canary: { modelLabel: mockModel, client: mockClient() },
+    scan: { roots: [goodSkill] }, canary: { seed: 0, modelLabel: mockModel, client: mockClient() },
   });
   const client = new Client({ name: 'm4-test', version: '1.0.0' });
   const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
@@ -60,12 +61,16 @@ test('MCP negotiates and calls all six tools, and its companion scans excellent'
   await server.connect(serverSide);
   await client.connect(clientSide);
   const names = ['safe_fetch_skill', 'audit_local_skills', 'check_quarantine',
-    'audit_background_actions', 'run_model_canary', 'preview_rule_distill'];
+    'audit_background_actions', 'run_model_canary', 'preview_rule_distill', 'approve_quarantine',
+    'purge_quarantine', 'start_session_canary', 'submit_session_canary'];
   const listed = await client.listTools();
   assert.deepEqual(listed.tools.map(tool => tool.name).sort(), names.sort());
   async function call(name: string, args: Record<string, unknown> = {}) {
     const result = await client.callTool({ name, arguments: args });
     assert.notEqual(result.isError, true, JSON.stringify(result.content));
+    const summary = (result.structuredContent as { summaryText: string }).summaryText;
+    assert.deepEqual(result.content, [{ type: 'text', text: summary }]);
+    assert.ok(summary.split('\n').length >= 3 && summary.split('\n').length <= 6);
     return (result.structuredContent as { result: unknown }).result;
   }
 
@@ -79,6 +84,11 @@ test('MCP negotiates and calls all six tools, and its companion scans excellent'
   const preview = await call('preview_rule_distill', { skillDir: goodSkill, targetPath }) as { diff: string };
   assert.match(preview.diff, /--- \/dev\/null/);
   assert.equal(existsSync(targetPath), false);
+  await call('approve_quarantine', { id: fetched.id, targetDir: join(root, 'approved') });
+  await call('purge_quarantine', { id: fetched.id });
+  const session = await call('start_session_canary') as { challengeId: string };
+  const score = await call('submit_session_canary', { challengeId: session.challengeId, modelLabel: 'test', answers: {} });
+  assert.equal((score as { totalScore: number }).totalScore, 0);
   assert.equal((await handleToolCall('safe_fetch_skill', {})).isError, true);
   assert.equal((await handleToolCall('constructor')).isError, true);
 });
@@ -114,21 +124,21 @@ test('streamed canaries score normal, drift and downgrade, and persist ordered h
   const budget = canaryProbes.reduce((sum, probe) => sum + estimateTokens(probe.prompt) + 128, 0);
   assert.ok(budget < 5000);
   assert.deepEqual(loadCanaryHistory(), []);
-  const run = () => runCanary({ modelLabel: mockModel, apiUrl: 'https://model.invalid/v1/', apiKey: 'mock-key', fetch: mockFetch });
+  const run = () => runCanary({ seed: 0, modelLabel: mockModel, apiUrl: 'https://model.invalid/v1/', apiKey: 'mock-key', fetch: mockFetch });
   const baseline = await run();
   assert.equal(baseline.status, 'normal');
   assert.equal(baseline.totalScore, 100);
-  assert.equal(baseline.probeDetails.length, 6);
+  assert.equal(baseline.probeDetails.length, 8);
   assert.ok(baseline.avgTtftMs >= 0);
   assert.ok(baseline.tokensPerSec > 0);
-  answers = [...goodAnswers.slice(0, 5), '错误'];
+  answers = [...goodAnswers.slice(0, 6), '错误', '错误'];
   const drift = await run();
   assert.equal(drift.status, 'drift');
   answers = goodAnswers.map(() => 'incorrect');
   const downgraded = await run();
   assert.equal(downgraded.status, 'suspected_downgrade');
   assert.equal(downgraded.totalScore, 0);
-  assert.equal(requests, 18);
+  assert.equal(requests, 24);
   assert.deepEqual(loadCanaryHistory(), [baseline, drift, downgraded]);
   const stored = readFileSync(getPaths().canaryHistory, 'utf8');
   assert.equal(stored.trimEnd().split('\n').length, 3);
@@ -187,7 +197,7 @@ test('real HTTP requests validate every method in the frozen REST contract', asy
   const root = sandbox(t);
   const webDir = join(root, 'static');
   const server = await startApiServer({
-    port: 0, webDir, scan: { roots: [goodSkill] }, canary: { modelLabel: mockModel, client: mockClient() },
+    port: 0, webDir, scan: { roots: [goodSkill] }, canary: { seed: 0, modelLabel: mockModel, client: mockClient() },
   });
   t.after(async () => new Promise<void>((done, reject) => server.close(error => error ? reject(error) : done())));
   const address = server.address() as AddressInfo;
@@ -208,6 +218,9 @@ test('real HTTP requests validate every method in the frozen REST contract', asy
     covered.add(key);
     return route.response.parse(data) as ApiResponse<K>;
   }
+  assert.deepEqual(await call('canaryProfiles'), []);
+  assert.deepEqual(await call('updateCanaryProfiles', []), []);
+  assert.equal((await call('watcherStatus')).running, false);
   assert.deepEqual(await call('canaryHistory'), []);
   assert.equal((await call('overview')).totalSkills, 1);
   const scans = await call('scan', {});
@@ -262,7 +275,7 @@ test('CLI help and local commands run through the executable entry point', t => 
     return output.stdout;
   };
   const help = invoke('--help');
-  for (const name of ['scan', 'fetch', 'quarantine', 'audit', 'canary', 'distill', 'hook', 'mcp', 'ui']) {
+  for (const name of ['scan', 'fetch', 'quarantine', 'audit', 'canary', 'distill', 'hook', 'mcp', 'ui', 'watch']) {
     assert.match(help, new RegExp('^  ' + name + '(?:\\s|$)', 'm'));
   }
   assert.equal(JSON.parse(invoke('scan', goodSkill)).rating, 'excellent');
@@ -297,5 +310,5 @@ test('the CLI MCP entry point speaks stdio without extra output', async t => {
   const client = new Client({ name: 'stdio-smoke', version: '1.0.0' });
   t.after(() => client.close());
   await client.connect(transport, { timeout: 5000 });
-  assert.equal((await client.listTools()).tools.length, 6);
+  assert.equal((await client.listTools()).tools.length, 10);
 });

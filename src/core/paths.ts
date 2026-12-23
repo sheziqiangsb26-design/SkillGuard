@@ -1,6 +1,6 @@
 import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, parse, resolve, sep } from 'node:path';
 import type { SkillDirectory } from './types.ts';
 
 export function getPaths() {
@@ -19,7 +19,8 @@ export function getPaths() {
   };
 }
 
-interface DiscoveryOptions {
+export interface DiscoveryOptions {
+  includeBuiltin?: boolean;
   home?: string;
   cwd?: string;
   extraDirs?: readonly string[];
@@ -37,34 +38,84 @@ function optionalDirectory<T>(read: () => T): T | undefined {
   }
 }
 
-// Return existing search roots, not individual skills. A built-in alias stays read-only.
+export const hostLabels = {
+  codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity',
+  cursor: 'Cursor', openclaw: 'OpenClaw', extra: '第三方目录',
+};
+
+export function pathKey(path: string) {
+  return process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+}
+
+export function realDirectory(dir: string) {
+  return optionalDirectory(() => statSync(dir).isDirectory() ? realpathSync.native(dir) : undefined);
+}
+
+// The argument to the returned predicate must be the resolved target. Never
+// promote the destination of a link *at* an official root to an official root.
+export function builtinClassifier(home = homedir()) {
+  const base = realDirectory(home) ?? resolve(home);
+  const codex = realDirectory(join(base, '.codex')) ?? join(base, '.codex');
+  const roots = [
+    join(base, '.gemini/antigravity/builtin/skills'), join(codex, 'skills/.system'),
+    join(base, '.claude/skills/.system'), join(base, 'AppData/Local/Programs/orca'),
+    join(base, 'AppData/Roaming/orca/builtin/skills'),
+  ];
+  if (process.platform === 'win32') {
+    for (const name of ['Program Files', 'Program Files (x86)']) roots.push(join(parse(base).root, name));
+    for (const dir of [process.env.ProgramFiles, process.env['ProgramFiles(x86)']]) if (dir) roots.push(resolve(dir));
+  } else roots.push('/Applications');
+  const prefixes = roots.map(pathKey);
+  const plugins = pathKey(join(base, '.gemini/config/plugins')) + sep;
+  const sessions = pathKey(join(base, 'AppData/Roaming/orca/agy-sessions')) + sep;
+  return (realPath: string) => {
+    const key = pathKey(realPath);
+    if (prefixes.some(root => key === root || key.startsWith(root + sep))) return true;
+    if (key.startsWith(plugins)) {
+      const [plugin, skills] = key.slice(plugins.length).split(sep);
+      return skills === 'skills' && !/^migrated(?:[-_]|$)/i.test(plugin);
+    }
+    if (!key.startsWith(sessions)) return false;
+    const [, builtin, folder] = key.slice(sessions.length).split(sep);
+    return builtin === 'builtin' && folder === 'skills';
+  };
+}
+
 export function discoverSkillDirs({
-  home = homedir(), cwd = process.cwd(), extraDirs = [],
+  home = homedir(), cwd = process.cwd(), extraDirs = [], includeBuiltin = false,
 }: DiscoveryOptions = {}): SkillDirectory[] {
   const roots = new Map<string, SkillDirectory>();
-  function add(agent: SkillDirectory['agent'], dir: string, builtin = false) {
-    const path = optionalDirectory(() =>
-      statSync(dir).isDirectory() ? realpathSync.native(dir) : undefined
-    );
+  const classify = builtinClassifier(home);
+  function add(agent: SkillDirectory['agent'], dir: string) {
+    const path = realDirectory(dir);
     if (!path) return;
-    const key = process.platform === 'win32' ? path.toLowerCase() : path;
+    const builtin = classify(path);
+    if (builtin && !includeBuiltin) return;
+    const key = pathKey(path);
     if (!roots.has(key)) roots.set(key, { agent, path, builtin, readOnly: builtin });
   }
 
   const gemini = join(home, '.gemini');
-  add('antigravity', join(gemini, 'antigravity', 'builtin', 'skills'), true);
-  const plugins = join(gemini, 'config', 'plugins');
-  const names = optionalDirectory(() => readdirSync(plugins).sort()) ?? [];
-  for (const name of names) add('antigravity', join(plugins, name, 'skills'));
+  add('antigravity', join(gemini, 'antigravity/builtin/skills'));
+  const plugins = join(gemini, 'config/plugins');
+  for (const name of optionalDirectory(() => readdirSync(plugins).sort()) ?? []) {
+    add('antigravity', join(plugins, name, 'skills'));
+  }
+  const orca = join(home, 'AppData/Roaming/orca');
+  add('antigravity', join(orca, 'builtin/skills'));
+  const sessions = join(orca, 'agy-sessions');
+  for (const name of optionalDirectory(() => readdirSync(sessions).sort()) ?? []) {
+    add('antigravity', join(sessions, name, 'builtin/skills'));
+  }
   for (const base of [home, cwd]) {
     add('claude', join(base, '.claude', 'skills'));
     add('codex', join(base, '.agents', 'skills'));
     add('cursor', join(base, '.cursor', 'rules'));
   }
   add('codex', join(home, '.codex', 'skills'));
+  add('codex', join(home, '.codex/skills/.system'));
+  add('claude', join(home, '.claude/skills/.system'));
   add('openclaw', join(home, '.openclaw', 'skills'));
-  for (const dir of extraDirs) {
-    if (dir.trim()) add('extra', resolve(cwd, dir));
-  }
+  for (const dir of extraDirs) if (dir.trim()) add('extra', resolve(cwd, dir));
   return [...roots.values()];
 }

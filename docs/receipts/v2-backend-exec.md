@@ -1,0 +1,3 @@
+- 状态：DONE（Codex `gpt-6.3-astra max` 完成全部实现与 75/75 验证后触发会话限额，已安全停止并由 QA 独立复验通过）
+- 变更：第三方 `realpath` 过滤、4 项行业规则（`industry.ts`）+4 组新靶场（共 20 组）、MCP 10 工具脱敏极简摘要、双模式哨兵（`watch` + `mtime` 兜底）、双轨金丝雀探针与 REST API 扩展。
+- 实测：`tsc` / `build` 0 报错，`npm test` 75/75 通过；本机 81 个第三方 Skills 扫描 698–889ms。
