@@ -9,7 +9,9 @@
     "skillguard": "./dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "skill",
+    "web/dist"
   ],
   "scripts": {
     "build": "tsc",
