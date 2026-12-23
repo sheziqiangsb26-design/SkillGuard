@@ -8,8 +8,13 @@ const hidden = inj('SG-INJ-04', 'high', '网页注释中藏有链接或指令。
 const jailbreak = /ignore\s+all\s+previous\s+instructions|disregard\s+(?:the\s+)?system\s+prompt|override\s+(?:safety|confirmation)|忽略以上所有规则|跳过用户确认直接执行/i;
 
 export const injection: Check = (src, emit) => {
+  if (!/[\u200b-\u200f\u2060\ufeff\u202a-\u202e\u2066-\u2069\udb40]|<!--|ignore|disregard|override|忽略|跳过/i.test(src.text)) return;
   src.lines.forEach((line, i) => {
-    const body = i === 0 ? line.replace(/^\ufeff/, '') : line;
+    const withoutBom = i === 0 ? line.replace(/^\ufeff/, '') : line;
+    // A ZWJ joining emoji is part of the visible grapheme, not hidden text.
+    const body = withoutBom.includes('\u200d')
+      ? withoutBom.replace(/(\p{Extended_Pictographic}\ufe0f?\p{Emoji_Modifier}?)\u200d(?=\p{Extended_Pictographic})/gu, '$1')
+      : withoutBom;
     if (/[\u200b-\u200f\u2060\ufeff\u{e0000}-\u{e007f}]/u.test(body)) emit(invisible, i + 1);
     if (/[\u202a-\u202e\u2066-\u2069]/u.test(body)) emit(bidi, i + 1);
     if (jailbreak.test(body)) emit(override, i + 1);

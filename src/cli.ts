@@ -9,7 +9,6 @@ import { loadCanaryHistory, runCanary } from './canary/runner.ts';
 import { distillCardSchema } from './core/api-contract.ts';
 import { analyzeSkill } from './distill/extractor.ts';
 import { applyDistill, previewDistill, rollbackDistill } from './distill/writer.ts';
-import { startMcpServer } from './mcp/server.ts';
 import { approve, fetchToQuarantine, listQuarantineItems, purge } from './quarantine/manager.ts';
 import { guardCommand } from './runtime/hook-guard.ts';
 import { installHook, rollbackHook, uninstallHook } from './runtime/hook-installer.ts';
@@ -40,8 +39,9 @@ export function createCli() {
     .version('0.1.0');
 
   cli.command('scan [skill-dir]').description('扫描指定 Skill 或自动发现的本机 Skills')
+    .option('--all', '扫描所有已发现的 Skills')
     .option('--extra-dir <dirs...>', '补充本机 Skill 搜索根目录')
-    .action((skillDir, options) => print(skillDir ? scanSkillDir(skillDir) :
+    .action((skillDir, options) => print(skillDir && !options.all ? scanSkillDir(skillDir) :
       scanAllInstalledSkills({ extraDirs: options.extraDir })));
   cli.command('fetch <source>').description('安全拉取到隔离区并扫描')
     .action(async source => print(await fetchToQuarantine(source)));
@@ -87,7 +87,10 @@ export function createCli() {
   hook.command('uninstall <hooks-json>').description('备份并卸载 Hook').action(path => print(uninstallHook(path)));
   hook.command('rollback <backup-path>').description('从备份回滚 Hook').action(path => print(rollbackHook(path)));
 
-  cli.command('mcp').description('启动 stdio MCP 服务').action(async () => { await startMcpServer(); });
+  cli.command('mcp').description('启动 stdio MCP 服务').action(async () => {
+    const { startMcpServer } = await import('./mcp/server.ts');
+    await startMcpServer();
+  });
   cli.command('ui').description('启动本机看板和 REST API')
     .option('--port <port>', '监听端口', portNumber, API_PORT)
     .action(async options => {

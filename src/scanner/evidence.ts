@@ -4,7 +4,7 @@ export interface Source {
   file: string;
   text: string;
   lines: string[];
-  safeLines: string[];
+  snippet(line: number): string;
 }
 
 export function redactLines(text: string): string[] {
@@ -32,7 +32,16 @@ export function redactLines(text: string): string[] {
 
 export function source(file: string, text: string): Source {
   text = text.replace(/\r\n?/g, '\n');
-  return { file, text, lines: text.split('\n'), safeLines: redactLines(text) };
+  let safe: string[] | undefined;
+  const lines = text.split('\n');
+  return {
+    file, text, lines,
+    snippet(line) {
+      // Private keys can span many lines. Otherwise only redact the actual evidence.
+      if (text.includes('-----BEGIN ')) return (safe ??= redactLines(text))[line - 1].slice(0, 160);
+      return redactLines(lines[line - 1])[0].slice(0, 160);
+    },
+  };
 }
 
 export type Emit = (rule: Rule, line: number) => void;

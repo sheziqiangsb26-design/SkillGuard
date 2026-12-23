@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test-and-build:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: |
+            package-lock.json
+            web/package-lock.json
+
+      - name: Install root dependencies
+        run: npm ci
+
+      - name: Type-check root project
+        run: npx tsc --noEmit
+
+      - name: Build root project
+        run: npm run build
+
+      - name: Run unit and fixture tests
+        run: npm test
+
+      - name: Install web dependencies
+        run: npm --prefix web ci
+
+      - name: Type-check web dashboard
+        run: npm --prefix web run typecheck
+
+      - name: Build web dashboard
+        run: npm --prefix web run build

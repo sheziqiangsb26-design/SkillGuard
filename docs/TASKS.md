@@ -16,7 +16,7 @@
 | **M3：隔离区/哨兵/分级Hook/账本** | `EXEC-Ultra` (`GPT-6.3 Ultra`) | `QA-Hydrogen` | **`APEX-Carbon` 专项安全复核** | `main` (`src/quarantine/`, `src/runtime/`, `src/audit/`) | `docs/tickets/M3.md` | **DONE** |
 | **M4：MCP/金丝雀探针/瘦身/API/CLI** | `EXEC-Core` (`GPT-6.2`) | `QA-Hydrogen` | `BRAIN-Neon` 协调 | `main` (`src/mcp/`, `src/canary/`, `src/distill/`, `src/server/`, `src/cli.ts`, `skill/`) | `docs/tickets/M4.md` | **DONE** |
 | **M5：极简瑞士风本地 Web 看板** *(与 M4 并行)* | **`EXEC-Helium`** (`Gemini Helium`) | `QA-Hydrogen` | `BRAIN-Neon` 验收 | 子 Worktree `ui-dashboard` (**仅改 `web/`**) | `docs/tickets/M5.md` | **DONE** |
-| **M6：合流回归 + 中英双语开源包** | `EXEC-Helium` + `QA-Hydrogen` | `BRAIN-Neon` 终审 | — | `main` (`README*.md`, `LICENSE`, `.github/`) | `docs/tickets/M6.md` | `IN_PROGRESS` |
+| **M6：合流回归 + 中英双语开源包** | `EXEC-Helium` + `QA-Hydrogen` | `BRAIN-Neon` 终审 | — | `main` (`README*.md`, `LICENSE`, `.github/`) | `docs/tickets/M6.md` | **DONE** |
 
 ---
 

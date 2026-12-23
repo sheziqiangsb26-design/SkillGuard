@@ -42,6 +42,7 @@ function undeclared(args: string, declared: Set<string>) {
 
 export const ast: Check = (src, emit, manifest) => {
   if (!/\.(?:[cm]?[jt]sx?|pyw?|sh|bash|zsh|ps1)$/i.test(src.file) && !src.text.startsWith('#!')) return;
+  if (!/eval|exec|Function|runInNewContext|subprocess|os\.system|fetch|axios|urllib|requests|http|iex|invoke-expression|sh\s/i.test(src.text)) return;
   const declared = new Set<string>();
   for (const line of manifest.lines) {
     if (!/^\s*(?:hosts?|domains?|network|endpoints?|外联域名)\s*[:：]/i.test(line)) continue;
