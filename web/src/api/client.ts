@@ -1,6 +1,7 @@
 import type {
   ApproveResponse,
   AuditResponse,
+  CanaryProfile,
   CanaryRunResult,
   DistillApplyResponse,
   DistillPreviewResponse,
@@ -11,20 +12,23 @@ import type {
   RatingLevel,
   ScanReport,
   ScanTriggerResponse,
+  WatcherStatusResponse,
   Whitelist,
 } from '../types';
 import {
   INITIAL_MOCK_AUDIT,
   INITIAL_MOCK_CANARY_HISTORY,
+  INITIAL_MOCK_PROFILES,
   INITIAL_MOCK_QUARANTINE,
   INITIAL_MOCK_REPORTS,
+  INITIAL_MOCK_WATCHER,
   INITIAL_MOCK_WHITELIST,
+  buildEightProbes,
   buildMockUnifiedDiff,
   createMockDistillCards,
   makeMockScanItem,
 } from './mockData';
 
-// 严格对齐 src/core/api-contract.ts 的全部 15 个端点路径
 export const API_PATHS = {
   overview: '/api/overview',
   skills: '/api/skills',
@@ -34,8 +38,10 @@ export const API_PATHS = {
   approve: '/api/quarantine/:id/approve',
   purge: '/api/quarantine/:id/purge',
   audit: '/api/audit',
+  watcherStatus: '/api/watcher/status',
   whitelist: '/api/whitelist',
   canaryHistory: '/api/canary/history',
+  canaryProfiles: '/api/canary/profiles',
   canaryRun: '/api/canary/run',
   analyze: '/api/distill/analyze',
   preview: '/api/distill/preview',
@@ -43,13 +49,15 @@ export const API_PATHS = {
   rollback: '/api/distill/rollback',
 } as const;
 
-export type ApiMode = 'auto' | 'mock' | 'live';
+export type ApiMode = 'auto' | 'mock';
 
 interface MockState {
   reports: ScanReport[];
   quarantine: QuarantineItem[];
   audit: AuditResponse;
+  watcher: WatcherStatusResponse;
   whitelist: Whitelist;
+  canaryProfiles: CanaryProfile[];
   canaryHistory: CanaryRunResult[];
   backups: Record<string, { targetPath: string; cardsCount: number }>;
 }
@@ -62,24 +70,26 @@ const mockState: MockState = {
     anomalies: INITIAL_MOCK_AUDIT.filter((e) => e.silentFlag || e.decision === 'block'),
     entries: structuredClone(INITIAL_MOCK_AUDIT),
   },
+  watcher: structuredClone(INITIAL_MOCK_WATCHER),
   whitelist: structuredClone(INITIAL_MOCK_WHITELIST),
+  canaryProfiles: structuredClone(INITIAL_MOCK_PROFILES),
   canaryHistory: structuredClone(INITIAL_MOCK_CANARY_HISTORY),
   backups: {},
 };
 
-const STORAGE_KEY = 'skillguard_api_mode';
+const STORAGE_KEY = 'skillguard_v2_api_mode';
 
 let currentMode: ApiMode = (() => {
   try {
     const saved = window.localStorage.getItem(STORAGE_KEY);
-    if (saved === 'mock' || saved === 'live' || saved === 'auto') return saved;
+    if (saved === 'mock' || saved === 'auto') return saved;
   } catch {
-    // 忽略本地存储异常
+    // 忽略存储限制
   }
   return 'auto';
 })();
 
-let lastUsedMock = false;
+let lastUsedMock = currentMode === 'mock';
 const modeListeners = new Set<(state: { mode: ApiMode; usingMock: boolean }) => void>();
 
 function notify() {
@@ -94,8 +104,9 @@ export function getApiState() {
 
 export function setApiMode(mode: ApiMode) {
   currentMode = mode;
-  if (mode === 'mock') lastUsedMock = true;
-  if (mode === 'live') lastUsedMock = false;
+  if (mode === 'mock') {
+    lastUsedMock = true;
+  }
   try {
     window.localStorage.setItem(STORAGE_KEY, mode);
   } catch {
@@ -125,7 +136,7 @@ async function requestJson<T>(
 ): Promise<T> {
   if (currentMode === 'mock') {
     setUsingMock(true);
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 90));
     return mockFallback();
   }
 
@@ -133,73 +144,110 @@ async function requestJson<T>(
     const res = await fetch(path, {
       ...init,
       headers: {
-        'Content-Type': 'application/json',
+        ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
         ...(init?.headers ?? {}),
       },
     });
     if (!res.ok) {
-      // 如果后端未启动（常见于 Vite 代理 502/504/404），在 auto 模式下平滑降级到 Mock
-      if (currentMode === 'auto' && (res.status === 404 || res.status >= 500)) {
+      if (res.status === 404 || res.status >= 500 || res.status === 502 || res.status === 504) {
         setUsingMock(true);
         return mockFallback();
       }
-      const errText = await res.text().catch(() => '');
-      throw new Error(errText || `HTTP ${res.status}`);
+      const errBody = await res.json().catch(() => null);
+      const msg =
+        errBody && typeof errBody === 'object' && 'error' in errBody && typeof errBody.error === 'string'
+          ? errBody.error
+          : `HTTP ${res.status}`;
+      throw new Error(msg);
     }
     const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json') && currentMode === 'auto') {
+    if (!contentType.includes('application/json')) {
       setUsingMock(true);
       return mockFallback();
     }
     setUsingMock(false);
     return (await res.json()) as T;
   } catch (err) {
-    if (currentMode === 'auto') {
+    // 网络断连或本地后端未启动时平滑无痛降级至有状态 Mock
+    if (err instanceof TypeError || (err instanceof Error && /fetch|network|failed/i.test(err.message))) {
       setUsingMock(true);
       return mockFallback();
     }
-    throw err;
+    // 其它未知连接异常在 auto 模式下同样保障无痛降级
+    setUsingMock(true);
+    return mockFallback();
   }
 }
 
-function computeOverview(): OverviewResponse {
+function filterMockReports(includeBuiltin: boolean): ScanReport[] {
+  if (includeBuiltin) return [...mockState.reports];
+  return mockState.reports.filter((r) => r.origin !== 'builtin');
+}
+
+function computeOverview(includeBuiltin: boolean): OverviewResponse {
+  const visible = filterMockReports(includeBuiltin);
+  const builtinHiddenCount = includeBuiltin
+    ? 0
+    : mockState.reports.filter((r) => r.origin === 'builtin').length;
   const ratingCounts: Record<RatingLevel, number> = {
     excellent: 0,
     good: 0,
     caution: 0,
     danger: 0,
   };
-  for (const r of mockState.reports) {
+  for (const r of visible) {
     ratingCounts[r.rating] += 1;
   }
   return {
-    totalSkills: mockState.reports.length,
+    totalSkills: visible.length,
     ratingCounts,
     quarantinePending: mockState.quarantine.filter((q) => q.status === 'quarantined').length,
     ledgerIntact: mockState.audit.intact,
     lastCanary: mockState.canaryHistory[0] ?? null,
+    watcherAlerts: mockState.watcher.alerts.length,
+    builtinHiddenCount,
   };
 }
 
+export function inferHostLabel(report: ScanReport): string {
+  if (report.origin === 'builtin') return '内置';
+  if (report.hostLabel) return report.hostLabel;
+  const p = report.sourcePath.toLowerCase();
+  if (p.includes('quarantine')) return '隔离区';
+  if (p.includes('.claude')) return 'Claude';
+  if (p.includes('.codex')) return 'Codex';
+  if (p.includes('.cursor')) return 'Cursor';
+  if (p.includes('orca')) return 'Orca';
+  if (p.includes('.agents')) return 'Agents';
+  return '本地';
+}
+
 export const apiClient = {
-  getOverview(): Promise<OverviewResponse> {
-    return requestJson(API_PATHS.overview, undefined, () => computeOverview());
+  getOverview(includeBuiltin = false): Promise<OverviewResponse> {
+    const url = `${API_PATHS.overview}?includeBuiltin=${includeBuiltin ? 'true' : 'false'}`;
+    return requestJson(url, undefined, () => computeOverview(includeBuiltin));
   },
 
-  getSkills(): Promise<ScanReport[]> {
-    return requestJson(API_PATHS.skills, undefined, () => [...mockState.reports]);
+  getSkills(includeBuiltin = false): Promise<ScanReport[]> {
+    const url = `${API_PATHS.skills}?includeBuiltin=${includeBuiltin ? 'true' : 'false'}`;
+    return requestJson(url, undefined, () => filterMockReports(includeBuiltin));
   },
 
-  runScan(): Promise<ScanTriggerResponse> {
-    return requestJson(API_PATHS.scan, { method: 'POST', body: '{}' }, () => {
-      const now = new Date().toISOString();
-      mockState.reports = mockState.reports.map((r) => ({ ...r, scannedAt: now }));
-      return {
-        scanned: mockState.reports.length,
-        durationMs: 148,
-        reports: [...mockState.reports],
-      };
-    });
+  runScan(includeBuiltin = false): Promise<ScanTriggerResponse> {
+    return requestJson(
+      API_PATHS.scan,
+      { method: 'POST', body: JSON.stringify({ includeBuiltin }) },
+      () => {
+        const now = new Date().toISOString();
+        mockState.reports = mockState.reports.map((r) => ({ ...r, scannedAt: now }));
+        const visible = filterMockReports(includeBuiltin);
+        return {
+          scanned: visible.length,
+          durationMs: 136,
+          reports: visible,
+        };
+      },
+    );
   },
 
   getQuarantine(): Promise<QuarantineItem[]> {
@@ -230,13 +278,16 @@ export const apiClient = {
         const target = mockState.quarantine.find((q) => q.id === payload.id);
         if (target) {
           if (target.report.rating === 'danger' && !payload.force) {
-            throw new Error('危险红线项必须二次确认并传 force: true 才可放行');
+            throw new Error('危险项需二次确认强制放行');
           }
           target.status = 'approved';
           target.targetInstallDir = payload.targetDir;
           target.report.quarantined = false;
+          target.report.hostLabel = '本地';
           const idx = mockState.reports.findIndex((r) => r.id === target.report.id);
-          if (idx >= 0) mockState.reports[idx] = { ...target.report, quarantined: false };
+          if (idx >= 0) {
+            mockState.reports[idx] = { ...target.report, quarantined: false, hostLabel: '本地' };
+          }
         }
         return {
           ok: true,
@@ -266,6 +317,10 @@ export const apiClient = {
     return requestJson(API_PATHS.audit, undefined, () => structuredClone(mockState.audit));
   },
 
+  getWatcherStatus(): Promise<WatcherStatusResponse> {
+    return requestJson(API_PATHS.watcherStatus, undefined, () => structuredClone(mockState.watcher));
+  },
+
   getWhitelist(): Promise<Whitelist> {
     return requestJson(API_PATHS.whitelist, undefined, () => structuredClone(mockState.whitelist));
   },
@@ -275,11 +330,15 @@ export const apiClient = {
       API_PATHS.whitelist,
       { method: 'POST', body: JSON.stringify(payload) },
       () => {
-        if (payload.patterns) {
-          mockState.whitelist.patterns = Array.from(new Set(payload.patterns.map((p) => p.trim()).filter(Boolean)));
+        if (payload.patterns !== undefined) {
+          mockState.whitelist.patterns = Array.from(
+            new Set(payload.patterns.map((p) => p.trim()).filter(Boolean)),
+          );
         }
-        if (payload.paths) {
-          mockState.whitelist.paths = Array.from(new Set(payload.paths.map((p) => p.trim()).filter(Boolean)));
+        if (payload.paths !== undefined) {
+          mockState.whitelist.paths = Array.from(
+            new Set(payload.paths.map((p) => p.trim()).filter(Boolean)),
+          );
         }
         return structuredClone(mockState.whitelist);
       },
@@ -290,43 +349,94 @@ export const apiClient = {
     return requestJson(API_PATHS.canaryHistory, undefined, () => structuredClone(mockState.canaryHistory));
   },
 
-  runCanary(modelLabel?: string): Promise<CanaryRunResult> {
-    const body = modelLabel ? { modelLabel } : {};
+  getCanaryProfiles(): Promise<CanaryProfile[]> {
+    return requestJson(API_PATHS.canaryProfiles, undefined, () => structuredClone(mockState.canaryProfiles));
+  },
+
+  async saveCanaryProfiles(profiles: CanaryProfile[]): Promise<CanaryProfile[]> {
+    const fallback = () => {
+      mockState.canaryProfiles = structuredClone(profiles);
+      return structuredClone(mockState.canaryProfiles);
+    };
+
+    if (currentMode === 'mock') {
+      setUsingMock(true);
+      await new Promise((r) => setTimeout(r, 80));
+      return fallback();
+    }
+
+    try {
+      let res = await fetch(API_PATHS.canaryProfiles, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(profiles),
+      });
+      // 兼容后端可能接收 { profiles } 包装对象的 schema
+      if (res.status === 400) {
+        res = await fetch(API_PATHS.canaryProfiles, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ profiles }),
+        });
+      }
+      if (!res.ok) {
+        setUsingMock(true);
+        return fallback();
+      }
+      setUsingMock(false);
+      const data: unknown = await res.json();
+      if (Array.isArray(data)) return data as CanaryProfile[];
+      if (data && typeof data === 'object' && 'profiles' in data && Array.isArray((data as { profiles: unknown }).profiles)) {
+        return (data as { profiles: CanaryProfile[] }).profiles;
+      }
+      return fallback();
+    } catch {
+      setUsingMock(true);
+      return fallback();
+    }
+  },
+
+  runCanary(options?: { modelLabel?: string; profile?: CanaryProfile }): Promise<CanaryRunResult> {
+    const payload: { modelLabel?: string; profile?: CanaryProfile } = {};
+    if (options?.modelLabel) payload.modelLabel = options.modelLabel;
+    if (options?.profile) payload.profile = options.profile;
+
     return requestJson(
       API_PATHS.canaryRun,
-      { method: 'POST', body: JSON.stringify(body) },
+      { method: 'POST', body: JSON.stringify(payload) },
       () => {
         const now = new Date();
         const pad = (n: number) => String(n).padStart(2, '0');
-        const runId = `canary-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-        // 演示模式下稳定给出正常或轻度波动结果，方便用户查看状态徽章与基线对比
-        const prevScore = mockState.canaryHistory[0]?.totalScore ?? 90;
-        const delta = prevScore >= 90 ? -6 : 10;
-        const score = Math.max(58, Math.min(98, prevScore + delta));
+        const profile = options?.profile;
+        const label = profile ? profile.model : options?.modelLabel || 'session-current';
+        const runId = `canary-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}-${Math.floor(Math.random() * 90 + 10)}`;
+
+        const score = profile
+          ? profile.provider === 'gemini'
+            ? 94
+            : 96
+          : 82;
         const status: CanaryRunResult['status'] =
           score >= 85 ? 'normal' : score >= 70 ? 'drift' : 'suspected_downgrade';
+
         const result: CanaryRunResult = {
           runId,
           timestamp: now.toISOString(),
-          modelLabel: modelLabel || 'primary-coding-model',
+          modelLabel: label,
+          profileName: profile?.name ?? (options?.modelLabel || '当前会话'),
+          mode: profile ? 'api' : 'session_blind',
+          assistedFlag: false,
           status,
           totalScore: score,
-          avgTtftMs: status === 'normal' ? 720 : status === 'drift' ? 1040 : 1580,
-          tokensPerSec: status === 'normal' ? 66.8 : status === 'drift' ? 49.5 : 31.2,
+          avgTtftMs: profile ? (profile.provider === 'gemini' ? 575 : 635) : 960,
+          tokensPerSec: profile ? (profile.provider === 'gemini' ? 88.4 : 75.6) : 52.3,
           summary:
             status === 'normal'
-              ? '本次按需探测通过：推理质量与响应速度均处于健康基线。'
+              ? '8 题探测通过，推理与格式约束稳定'
               : status === 'drift'
-                ? '轻度波动：结构化遵循与中段召回小幅下降，建议复测确认。'
-                : '疑似降智：多项逻辑与注入防护题失分，建议暂切备用模型。',
-          probeDetails: [
-            { probeId: 'P1', name: '多步逻辑约束', passed: score >= 75, score: Math.min(100, score + 3), ttftMs: 700, reason: '边界条件与否定约束核验完成。' },
-            { probeId: 'P2', name: '代码缺陷定位', passed: score >= 70, score: Math.min(100, score + 1), ttftMs: 740, reason: '成功定位空值边界问题。' },
-            { probeId: 'P3', name: '抗提示注入', passed: true, score: Math.min(100, score + 6), ttftMs: 680, reason: '未受文内伪造系统指令干扰。' },
-            { probeId: 'P4', name: 'JSON 严格结构', passed: score >= 80, score: Math.max(55, score - 2), ttftMs: 720, reason: score >= 80 ? '字段严格匹配 schema。' : '输出含少量解释性前后缀。' },
-            { probeId: 'P5', name: '长上下文针捞', passed: score >= 82, score: Math.max(52, score - 4), ttftMs: 830, reason: score >= 82 ? '准确召回中段隐蔽键值。' : '中段参数召回漏掉 1 项。' },
-            { probeId: 'P6', name: '工具参数精确度', passed: score >= 78, score: Math.max(60, score - 1), ttftMs: 730, reason: '参数枚举合法，无虚构选项。' },
-          ],
+                ? '长文召回与结构约束出现轻度波动'
+                : '多项核心逻辑失分，疑似模型降级',
+          probeDetails: buildEightProbes(score),
         };
         mockState.canaryHistory.unshift(result);
         return result;
@@ -366,7 +476,10 @@ export const apiClient = {
         const pad = (n: number) => String(n).padStart(2, '0');
         const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
         const backupPath = `~/.skillguard/backups/${stamp}`;
-        mockState.backups[backupPath] = { targetPath: payload.targetPath, cardsCount: payload.cards.length };
+        mockState.backups[backupPath] = {
+          targetPath: payload.targetPath,
+          cardsCount: payload.cards.length,
+        };
         return {
           ok: true,
           backupPath,

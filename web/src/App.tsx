@@ -4,7 +4,6 @@ import {
   getApiState,
   setApiMode,
   subscribeApiState,
-  type ApiMode,
 } from './api/client';
 import { AppLayout } from './components/Layout';
 import { AuditView } from './views/AuditView';
@@ -14,77 +13,79 @@ import { OverviewView } from './views/OverviewView';
 import { QuarantineView } from './views/QuarantineView';
 import type {
   AuditResponse,
+  CanaryProfile,
   CanaryRunResult,
   OverviewResponse,
   QuarantineItem,
   ScanReport,
   ViewKey,
+  WatcherStatusResponse,
   Whitelist,
 } from './types';
 
 export function App() {
-  const [activeView, setActiveView] = useState<ViewKey>('overview');
+  const [activeView, setActiveView] = useState<ViewKey>('skills');
   const [apiState, setApiState] = useState(() => getApiState());
+  const [includeBuiltin, setIncludeBuiltin] = useState(false);
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [reports, setReports] = useState<ScanReport[]>([]);
   const [quarantine, setQuarantine] = useState<QuarantineItem[]>([]);
   const [audit, setAudit] = useState<AuditResponse | null>(null);
+  const [watcher, setWatcher] = useState<WatcherStatusResponse | null>(null);
   const [whitelist, setWhitelist] = useState<Whitelist>({ patterns: [], paths: [] });
+  const [canaryProfiles, setCanaryProfiles] = useState<CanaryProfile[]>([]);
   const [canaryHistory, setCanaryHistory] = useState<CanaryRunResult[]>([]);
 
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
-  const [lastScanInfo, setLastScanInfo] = useState<string | null>(null);
   const [runningCanary, setRunningCanary] = useState(false);
   const [distillTargetSkill, setDistillTargetSkill] = useState<string | null>(null);
 
-  const loadAll = useCallback(async () => {
-    setLoadError(null);
-    try {
-      const [ov, sk, qt, au, wl, ch] = await Promise.all([
-        apiClient.getOverview(),
-        apiClient.getSkills(),
-        apiClient.getQuarantine(),
-        apiClient.getAudit(),
-        apiClient.getWhitelist(),
-        apiClient.getCanaryHistory(),
-      ]);
-      setOverview(ov);
-      setReports(sk);
-      setQuarantine(qt);
-      setAudit(au);
-      setWhitelist(wl);
-      setCanaryHistory(ch);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : '加载本地数据失败，可切换至演示模式预览。');
-    } finally {
-      setLoading(false);
-    }
+  const loadAll = useCallback(async (withBuiltin: boolean) => {
+    const [ov, sk, qt, au, wt, wl, cp, ch] = await Promise.all([
+      apiClient.getOverview(withBuiltin),
+      apiClient.getSkills(withBuiltin),
+      apiClient.getQuarantine(),
+      apiClient.getAudit(),
+      apiClient.getWatcherStatus(),
+      apiClient.getWhitelist(),
+      apiClient.getCanaryProfiles(),
+      apiClient.getCanaryHistory(),
+    ]);
+    setOverview(ov);
+    setReports(sk);
+    setQuarantine(qt);
+    setAudit(au);
+    setWatcher(wt);
+    setWhitelist(wl);
+    setCanaryProfiles(cp);
+    setCanaryHistory(ch);
+    setLoading(false);
   }, []);
 
   useEffect(() => {
     const unsubscribe = subscribeApiState((next) => setApiState(next));
-    void loadAll();
+    void loadAll(includeBuiltin);
     return unsubscribe;
-  }, [loadAll]);
+  }, [loadAll, includeBuiltin]);
 
-  const handleToggleApiMode = (mode: ApiMode) => {
-    setApiMode(mode);
-    setLoading(true);
-    void loadAll();
+  const handleToggleConnectionMode = () => {
+    const nextMode = apiState.usingMock && apiState.mode === 'mock' ? 'auto' : apiState.usingMock ? 'auto' : 'mock';
+    setApiMode(nextMode);
+    void loadAll(includeBuiltin);
+  };
+
+  const handleToggleIncludeBuiltin = (next: boolean) => {
+    setIncludeBuiltin(next);
   };
 
   const handleScan = async () => {
     setScanning(true);
     try {
-      const result = await apiClient.runScan();
+      const result = await apiClient.runScan(includeBuiltin);
       setReports(result.reports);
-      setOverview(await apiClient.getOverview());
-      setLastScanInfo(`已扫 ${result.scanned} 个，耗时 ${result.durationMs}ms`);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : '全盘体检失败。');
+      setOverview(await apiClient.getOverview(includeBuiltin));
     } finally {
       setScanning(false);
     }
@@ -94,8 +95,8 @@ export function App() {
     await apiClient.fetchToQuarantine(source);
     const [qt, sk, ov] = await Promise.all([
       apiClient.getQuarantine(),
-      apiClient.getSkills(),
-      apiClient.getOverview(),
+      apiClient.getSkills(includeBuiltin),
+      apiClient.getOverview(includeBuiltin),
     ]);
     setQuarantine(qt);
     setReports(sk);
@@ -106,8 +107,8 @@ export function App() {
     await apiClient.approveQuarantine({ id, targetDir, force });
     const [qt, sk, ov] = await Promise.all([
       apiClient.getQuarantine(),
-      apiClient.getSkills(),
-      apiClient.getOverview(),
+      apiClient.getSkills(includeBuiltin),
+      apiClient.getOverview(includeBuiltin),
     ]);
     setQuarantine(qt);
     setReports(sk);
@@ -118,40 +119,50 @@ export function App() {
     await apiClient.purgeQuarantine(id);
     const [qt, sk, ov] = await Promise.all([
       apiClient.getQuarantine(),
-      apiClient.getSkills(),
-      apiClient.getOverview(),
+      apiClient.getSkills(includeBuiltin),
+      apiClient.getOverview(includeBuiltin),
     ]);
     setQuarantine(qt);
     setReports(sk);
     setOverview(ov);
   };
 
-  const handleAddWhitelistPattern = async (pattern: string) => {
-    const updated = await apiClient.updateWhitelist({
-      patterns: Array.from(new Set([...whitelist.patterns, pattern])),
-    });
+  const handleUpdateWhitelist = async (next: Partial<Whitelist>) => {
+    const updated = await apiClient.updateWhitelist(next);
     setWhitelist(updated);
   };
 
-  const handleRemoveWhitelistPattern = async (pattern: string) => {
-    const updated = await apiClient.updateWhitelist({
-      patterns: whitelist.patterns.filter((p) => p !== pattern),
-    });
-    setWhitelist(updated);
+  const handleSaveProfiles = async (next: CanaryProfile[]) => {
+    const saved = await apiClient.saveCanaryProfiles(next);
+    setCanaryProfiles(saved);
   };
 
-  const handleRunCanary = async (modelLabel?: string) => {
+  const handleRunSingleCanary = async (profile: CanaryProfile) => {
+    await apiClient.runCanary({ modelLabel: profile.model, profile });
+    const [hist, ov] = await Promise.all([
+      apiClient.getCanaryHistory(),
+      apiClient.getOverview(includeBuiltin),
+    ]);
+    setCanaryHistory(hist);
+    setOverview(ov);
+  };
+
+  const handleRunBenchmark = async () => {
     setRunningCanary(true);
     try {
-      await apiClient.runCanary(modelLabel);
+      if (canaryProfiles.length === 0) {
+        await apiClient.runCanary({});
+      } else {
+        for (const prof of canaryProfiles) {
+          await apiClient.runCanary({ modelLabel: prof.model, profile: prof });
+        }
+      }
       const [hist, ov] = await Promise.all([
         apiClient.getCanaryHistory(),
-        apiClient.getOverview(),
+        apiClient.getOverview(includeBuiltin),
       ]);
       setCanaryHistory(hist);
       setOverview(ov);
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : '金丝雀探针执行失败。');
     } finally {
       setRunningCanary(false);
     }
@@ -169,34 +180,18 @@ export function App() {
       activeView={activeView}
       onSelectView={setActiveView}
       quarantinePending={quarantinePending}
-      apiMode={apiState.mode}
       usingMock={apiState.usingMock}
-      onToggleApiMode={handleToggleApiMode}
+      onToggleConnectionMode={handleToggleConnectionMode}
     >
-      {loadError ? (
-        <div className="mb-4 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5 text-sm text-[#991B1B] flex flex-wrap items-center justify-between gap-2">
-          <span className="break-words">{loadError}</span>
-          <button
-            type="button"
-            className="sg-btn-secondary !py-1 !px-2.5 !text-xs"
-            onClick={() => handleToggleApiMode('mock')}
-          >
-            切换至演示数据
-          </button>
-        </div>
-      ) : null}
-
-      {loading ? (
-        <div className="py-16 text-center text-sm text-muted">正在加载本地安检看板...</div>
-      ) : activeView === 'overview' ? (
+      {loading ? null : activeView === 'skills' ? (
         <OverviewView
           overview={overview}
           reports={reports}
+          includeBuiltin={includeBuiltin}
           scanning={scanning}
-          lastScanInfo={lastScanInfo}
+          onToggleIncludeBuiltin={handleToggleIncludeBuiltin}
           onScan={handleScan}
           onGoToDistill={handleGoToDistill}
-          onGoToQuarantine={() => setActiveView('quarantine')}
         />
       ) : activeView === 'quarantine' ? (
         <QuarantineView
@@ -209,15 +204,18 @@ export function App() {
       ) : activeView === 'audit' ? (
         <AuditView
           audit={audit}
+          watcher={watcher}
           whitelist={whitelist}
-          onAddPattern={handleAddWhitelistPattern}
-          onRemovePattern={handleRemoveWhitelistPattern}
+          onUpdateWhitelist={handleUpdateWhitelist}
         />
       ) : activeView === 'canary' ? (
         <CanaryView
+          profiles={canaryProfiles}
           history={canaryHistory}
           running={runningCanary}
-          onRun={handleRunCanary}
+          onSaveProfiles={handleSaveProfiles}
+          onRunSingle={handleRunSingleCanary}
+          onRunBenchmark={handleRunBenchmark}
         />
       ) : (
         <DistillView

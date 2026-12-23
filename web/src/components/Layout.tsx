@@ -1,19 +1,18 @@
 import type { ReactNode } from 'react';
 import {
   Activity,
-  FileSearch,
+  FileText,
   Lock,
   Scissors,
-  ShieldCheck,
-  Sparkles,
+  Shield,
 } from 'lucide-react';
-import type { ApiMode } from '../api/client';
 import type { ViewKey } from '../types';
+import { StatusDot } from './StatusBadge';
 
-export interface NavItem {
+interface NavItem {
   key: ViewKey;
   label: string;
-  shortLabel: string;
+  mobileLabel: string;
   icon: ReactNode;
   badge?: number;
 }
@@ -22,50 +21,71 @@ export function AppLayout({
   activeView,
   onSelectView,
   quarantinePending,
-  apiMode,
   usingMock,
-  onToggleApiMode,
+  onToggleConnectionMode,
   children,
 }: {
   activeView: ViewKey;
   onSelectView: (view: ViewKey) => void;
   quarantinePending: number;
-  apiMode: ApiMode;
   usingMock: boolean;
-  onToggleApiMode: (mode: ApiMode) => void;
+  onToggleConnectionMode: () => void;
   children: ReactNode;
 }) {
   const navItems: NavItem[] = [
-    { key: 'overview', label: '整机体检总览', shortLabel: '总览', icon: <ShieldCheck className="h-4 w-4 shrink-0" /> },
+    {
+      key: 'skills',
+      label: '第三方技能',
+      mobileLabel: '技能',
+      icon: <Shield className="h-[15px] w-[15px] shrink-0" />,
+    },
     {
       key: 'quarantine',
-      label: '隔离区门禁',
-      shortLabel: '隔离区',
-      icon: <Lock className="h-4 w-4 shrink-0" />,
+      label: '隔离区',
+      mobileLabel: '隔离区',
+      icon: <Lock className="h-[15px] w-[15px] shrink-0" />,
       badge: quarantinePending > 0 ? quarantinePending : undefined,
     },
-    { key: 'audit', label: '防篡改账本', shortLabel: '账本', icon: <FileSearch className="h-4 w-4 shrink-0" /> },
-    { key: 'canary', label: '金丝雀探针', shortLabel: '探针', icon: <Activity className="h-4 w-4 shrink-0" /> },
-    { key: 'distill', label: '规则瘦身工坊', shortLabel: '工坊', icon: <Scissors className="h-4 w-4 shrink-0" /> },
+    {
+      key: 'audit',
+      label: '哨兵与账本',
+      mobileLabel: '哨兵',
+      icon: <FileText className="h-[15px] w-[15px] shrink-0" />,
+    },
+    {
+      key: 'canary',
+      label: '模型探针',
+      mobileLabel: '探针',
+      icon: <Activity className="h-[15px] w-[15px] shrink-0" />,
+    },
+    {
+      key: 'distill',
+      label: '规则瘦身',
+      mobileLabel: '瘦身',
+      icon: <Scissors className="h-[15px] w-[15px] shrink-0" />,
+    },
   ];
 
   return (
-    <div className="min-h-screen w-full bg-white text-ink flex flex-col md:flex-row">
-      {/* 桌面端左侧 220px 极简固定导航栏 */}
-      <aside className="hidden md:flex md:w-[220px] md:shrink-0 md:flex-col md:fixed md:inset-y-0 md:left-0 bg-surface border-r border-borderline">
-        <div className="px-5 py-5 border-b border-borderline">
-          <div className="flex items-center gap-2.5">
-            <div className="h-7 w-7 rounded-lg bg-ink text-white flex items-center justify-center shrink-0">
-              <ShieldCheck className="h-4 w-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-sm font-semibold tracking-tight text-ink leading-none">SkillGuard</div>
-              <div className="mt-1 text-[11px] text-muted leading-none">本地 0 Token 安检</div>
-            </div>
+    <div className="min-h-screen w-full bg-[#F5F5F7] text-[#1D1D1F] flex flex-col md:flex-row">
+      {/* 桌面端 216px macOS 系统设置风侧栏 */}
+      <aside
+        className="hidden md:flex md:w-[216px] md:shrink-0 md:flex-col md:fixed md:inset-y-0 md:left-0 backdrop-blur-xl"
+        style={{
+          backgroundColor: 'rgba(236, 236, 238, 0.85)',
+          borderRight: '1px solid rgba(0, 0, 0, 0.08)',
+        }}
+      >
+        <div className="px-4 pt-5 pb-3 flex items-center gap-2">
+          <div className="h-6 w-6 rounded-[6px] bg-[#1D1D1F] text-white flex items-center justify-center shrink-0">
+            <Shield className="h-3.5 w-3.5" />
           </div>
+          <span className="text-[14px] font-semibold tracking-tight text-[#1D1D1F]">
+            SkillGuard
+          </span>
         </div>
 
-        <nav className="flex-1 px-3 py-4 space-y-1" aria-label="主导航">
+        <nav className="flex-1 px-2.5 py-2 space-y-0.5" aria-label="主导航">
           {navItems.map((item) => {
             const active = activeView === item.key;
             return (
@@ -73,18 +93,24 @@ export function AppLayout({
                 key={item.key}
                 type="button"
                 onClick={() => onSelectView(item.key)}
-                className={`w-full flex items-center justify-between gap-2 rounded-lg px-3 py-2 text-sm transition-colors ${
+                className={`w-full h-[32px] flex items-center justify-between gap-2 rounded-[7px] px-2.5 text-[13px] transition-colors ${
                   active
-                    ? 'bg-white text-ink font-medium border border-borderline shadow-[0_1px_2px_rgba(17,24,39,0.04)]'
-                    : 'text-muted hover:text-ink hover:bg-white/70 border border-transparent'
+                    ? 'bg-[#0071E3] text-white font-medium'
+                    : 'text-[#1D1D1F] hover:bg-black/[0.045]'
                 }`}
               >
-                <span className="flex items-center gap-2.5 min-w-0">
-                  {item.icon}
+                <span className="flex items-center gap-2 min-w-0">
+                  <span className={active ? 'text-white' : 'text-[#6E6E73]'}>{item.icon}</span>
                   <span className="truncate">{item.label}</span>
                 </span>
                 {item.badge !== undefined ? (
-                  <span className="rounded-full bg-[#FEF2F2] text-[#991B1B] px-1.5 py-0.5 text-[11px] font-mono font-medium shrink-0">
+                  <span
+                    className={`font-mono tabular-nums text-[11px] px-1.5 py-[1px] rounded-full shrink-0 ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : 'bg-black/[0.06] text-[#6E6E73]'
+                    }`}
+                  >
                     {item.badge}
                   </span>
                 ) : null}
@@ -93,57 +119,50 @@ export function AppLayout({
           })}
         </nav>
 
-        {/* 数据源模式切换（方便并行期演示与真实 API 联调） */}
-        <div className="p-3 border-t border-borderline">
-          <div className="rounded-lg bg-white border border-borderline p-2.5">
-            <div className="flex items-center justify-between text-[11px] text-muted mb-2">
-              <span className="flex items-center gap-1">
-                <Sparkles className="h-3 w-3" />
-                数据源
-              </span>
-              <span className={`font-mono font-medium ${usingMock ? 'text-[#92400E]' : 'text-[#065F46]'}`}>
-                {usingMock ? 'MOCK' : 'LIVE'}
-              </span>
-            </div>
-            <div className="grid grid-cols-3 gap-1">
-              {(['auto', 'mock', 'live'] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => onToggleApiMode(m)}
-                  className={`rounded py-1 text-[11px] font-medium transition-colors ${
-                    apiMode === m
-                      ? 'bg-ink text-white'
-                      : 'bg-surface text-muted hover:text-ink'
-                  }`}
-                >
-                  {m === 'auto' ? '自动' : m === 'mock' ? '演示' : '实时'}
-                </button>
-              ))}
-            </div>
-          </div>
+        {/* 侧栏底部：仅放 1 个极简状态圆点切换 在线 / 演示 */}
+        <div className="px-3.5 py-3 border-t border-black/[0.06]">
+          <button
+            type="button"
+            onClick={onToggleConnectionMode}
+            className="inline-flex items-center gap-2 rounded-[6px] px-2 py-1 text-[12px] text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-black/[0.045] transition-colors"
+          >
+            <StatusDot color={usingMock ? 'orange' : 'green'} size={7} />
+            <span>{usingMock ? '演示' : '在线'}</span>
+          </button>
         </div>
       </aside>
 
-      {/* 移动端顶部简洁 Header + 可换行/等分 Tab 栏（零横向溢出） */}
-      <header className="md:hidden sticky top-0 z-30 bg-surface border-b border-borderline">
-        <div className="flex items-center justify-between px-3.5 py-2.5">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="h-6 w-6 rounded-md bg-ink text-white flex items-center justify-center shrink-0">
-              <ShieldCheck className="h-3.5 w-3.5" />
+      {/* 移动端顶部紧致 Segmented 导航（无侧栏、零横向溢出） */}
+      <header
+        className="md:hidden sticky top-0 z-30 backdrop-blur-xl px-3.5 pt-2.5 pb-2"
+        style={{
+          backgroundColor: 'rgba(245, 245, 247, 0.92)',
+          borderBottom: '1px solid rgba(0, 0, 0, 0.07)',
+        }}
+      >
+        <div className="flex items-center justify-between mb-2">
+          <div className="flex items-center gap-1.5">
+            <div className="h-5 w-5 rounded-[5px] bg-[#1D1D1F] text-white flex items-center justify-center shrink-0">
+              <Shield className="h-3 w-3" />
             </div>
-            <span className="text-sm font-semibold text-ink">SkillGuard</span>
+            <span className="text-[14px] font-semibold tracking-tight text-[#1D1D1F]">
+              SkillGuard
+            </span>
           </div>
           <button
             type="button"
-            onClick={() => onToggleApiMode(apiMode === 'mock' ? 'auto' : 'mock')}
-            className="rounded-full border border-borderline bg-white px-2.5 py-0.5 text-[11px] font-mono text-muted"
-            title="点击切换演示/自动模式"
+            onClick={onToggleConnectionMode}
+            className="inline-flex items-center gap-1.5 rounded-full bg-white border border-black/[0.08] px-2.5 py-0.5 text-[11px] text-[#6E6E73]"
           >
-            {usingMock ? 'MOCK' : 'LIVE'}
+            <StatusDot color={usingMock ? 'orange' : 'green'} size={6} />
+            <span>{usingMock ? '演示' : '在线'}</span>
           </button>
         </div>
-        <nav className="grid grid-cols-5 border-t border-borderline bg-white" aria-label="移动导航">
+
+        <nav
+          className="flex items-center rounded-[8px] bg-[#E3E3E8]/85 p-[2px] overflow-x-auto no-scrollbar"
+          aria-label="移动导航"
+        >
           {navItems.map((item) => {
             const active = activeView === item.key;
             return (
@@ -151,14 +170,15 @@ export function AppLayout({
                 key={item.key}
                 type="button"
                 onClick={() => onSelectView(item.key)}
-                className={`relative flex flex-col items-center justify-center gap-1 py-2 text-[11px] border-b-2 transition-colors ${
-                  active ? 'border-ink text-ink font-medium' : 'border-transparent text-muted'
+                className={`flex-1 min-w-0 inline-flex items-center justify-center gap-1 rounded-[6px] py-1.5 px-1.5 text-[12px] leading-none transition-all whitespace-nowrap ${
+                  active
+                    ? 'bg-white text-[#1D1D1F] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
+                    : 'text-[#6E6E73]'
                 }`}
               >
-                {item.icon}
-                <span className="truncate max-w-full px-0.5">{item.shortLabel}</span>
+                <span>{item.mobileLabel}</span>
                 {item.badge !== undefined ? (
-                  <span className="absolute top-1 right-2 h-2 w-2 rounded-full bg-[#EF4444]" />
+                  <span className="h-1.5 w-1.5 rounded-full bg-[#FF3B30] shrink-0" />
                 ) : null}
               </button>
             );
@@ -166,9 +186,11 @@ export function AppLayout({
         </nav>
       </header>
 
-      {/* 右侧主内容区（最大宽 1180px） */}
-      <main className="flex-1 md:pl-[220px] min-w-0">
-        <div className="mx-auto w-full max-w-[1180px] px-4 py-5 md:px-8 md:py-7">{children}</div>
+      {/* 主内容区（最大宽度 880px 居中） */}
+      <main className="flex-1 md:pl-[216px] min-w-0">
+        <div className="mx-auto w-full max-w-[880px] px-3.5 py-4 md:px-8 md:py-7">
+          {children}
+        </div>
       </main>
     </div>
   );

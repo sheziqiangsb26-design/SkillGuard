@@ -1,7 +1,7 @@
-// 与 src/core/types.ts 及 src/core/api-contract.ts 严格对齐的前端镜像类型（保持 web/ 独立构建不跨目录依赖）
-
 export type RatingLevel = 'excellent' | 'good' | 'caution' | 'danger';
 export type Severity = 'critical' | 'high' | 'medium' | 'low';
+export type SkillOrigin = 'third_party' | 'builtin';
+
 export type RuleCategory =
   | 'R1_MALWARE'
   | 'R2_EXFIL'
@@ -40,7 +40,9 @@ export interface ScanReport {
   summaryPoints: string[];
   hits: RuleHit[];
   quarantined: boolean;
-  tokenCost: 0;
+  tokenCost: number;
+  origin?: SkillOrigin;
+  hostLabel?: string;
 }
 
 export interface QuarantineItem {
@@ -67,6 +69,30 @@ export interface AuditEntry {
   entryHash: string;
 }
 
+export interface WatcherAlert {
+  path: string;
+  ruleId: string;
+  severity: Severity;
+  reason: string;
+}
+
+export interface WatcherStatusResponse {
+  running: boolean;
+  lastCheckedAt: string;
+  alerts: WatcherAlert[];
+}
+
+export type CanaryMode = 'api' | 'session_blind';
+export type CanaryProvider = 'openai' | 'gemini';
+
+export interface CanaryProfile {
+  name: string;
+  provider: CanaryProvider;
+  apiUrl: string;
+  model: string;
+  apiKeyEnv: string;
+}
+
 export interface CanaryProbeDetail {
   probeId: string;
   name: string;
@@ -86,6 +112,9 @@ export interface CanaryRunResult {
   tokensPerSec: number;
   summary: string;
   probeDetails: CanaryProbeDetail[];
+  mode?: CanaryMode;
+  assistedFlag?: boolean;
+  profileName?: string;
 }
 
 export interface DistillRuleCard {
@@ -109,6 +138,8 @@ export interface OverviewResponse {
   quarantinePending: number;
   ledgerIntact: boolean;
   lastCanary: CanaryRunResult | null;
+  watcherAlerts?: number;
+  builtinHiddenCount?: number;
 }
 
 export interface ScanTriggerResponse {
@@ -145,4 +176,4 @@ export interface ApproveResponse {
   installedPath: string;
 }
 
-export type ViewKey = 'overview' | 'quarantine' | 'audit' | 'canary' | 'distill';
+export type ViewKey = 'skills' | 'quarantine' | 'audit' | 'canary' | 'distill';

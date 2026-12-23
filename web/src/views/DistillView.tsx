@@ -1,12 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
 import {
-  Check,
-  FileDiff,
-  RotateCcw,
-  Scissors,
-  Sparkles,
-} from 'lucide-react';
-import { EmptyState } from '../components/Primitives';
+  EmptyStateRow,
+  GroupSectionTitle,
+  MacModal,
+  MacSwitch,
+  PageHeader,
+  SegmentedControl,
+} from '../components/Primitives';
 import type {
   DistillApplyResponse,
   DistillPreviewResponse,
@@ -14,28 +15,11 @@ import type {
   ScanReport,
 } from '../types';
 
-const BUCKET_META: Record<
-  DistillRuleCard['bucket'],
-  { title: string; subtitle: string; badgeBg: string; badgeText: string }
-> = {
-  keep: {
-    title: '保留精华',
-    subtitle: '精简可执行、无副作用',
-    badgeBg: '#ECFDF5',
-    badgeText: '#065F46',
-  },
-  bloat_degrade: {
-    title: '疑似降智建议删',
-    subtitle: '冗余铺垫或过度微操',
-    badgeBg: '#FFFBEB',
-    badgeText: '#92400E',
-  },
-  conflict: {
-    title: '冲突项',
-    subtitle: '需人工确认统一口径',
-    badgeBg: '#FEF2F2',
-    badgeText: '#991B1B',
-  },
+type TargetMode = 'agents_md' | 'skill_md';
+
+const TARGET_PATHS: Record<TargetMode, string> = {
+  agents_md: './AGENTS.md',
+  skill_md: './SKILL.distilled.md',
 };
 
 export function DistillView({
@@ -53,340 +37,310 @@ export function DistillView({
   onApply: (cards: DistillRuleCard[], targetPath: string) => Promise<DistillApplyResponse>;
   onRollback: (backupPath: string) => Promise<void>;
 }) {
-  const [selectedSkillPath, setSelectedSkillPath] = useState(
-    initialSkillPath || reports.find((r) => r.rating === 'caution')?.sourcePath || reports[0]?.sourcePath || '',
-  );
-  const [targetType, setTargetType] = useState<'agents_md' | 'new_skill'>('agents_md');
-  const [customTargetPath, setCustomTargetPath] = useState('AGENTS.md');
+  const defaultPath = useMemo(() => {
+    if (initialSkillPath) return initialSkillPath;
+    const cautionFirst = reports.find((r) => r.rating === 'caution');
+    return cautionFirst?.sourcePath ?? reports[0]?.sourcePath ?? '';
+  }, [initialSkillPath, reports]);
+
+  const [selectedSkillDir, setSelectedSkillDir] = useState(defaultPath);
   const [cards, setCards] = useState<DistillRuleCard[]>([]);
-  const [checkedIds, setCheckedIds] = useState<Record<string, boolean>>({});
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
-  const [preview, setPreview] = useState<DistillPreviewResponse | null>(null);
-  const [applied, setApplied] = useState<DistillApplyResponse | null>(null);
-  const [rolledBack, setRolledBack] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (initialSkillPath) {
-      setSelectedSkillPath(initialSkillPath);
-    }
-  }, [initialSkillPath]);
+  const [targetMode, setTargetMode] = useState<TargetMode>('agents_md');
+  const [previewData, setPreviewData] = useState<DistillPreviewResponse | null>(null);
+  const [previewing, setPreviewing] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [lastBackupPath, setLastBackupPath] = useState<string | null>(null);
+  const [rollingBack, setRollingBack] = useState(false);
 
-  useEffect(() => {
-    if (targetType === 'agents_md') {
-      setCustomTargetPath('AGENTS.md');
-    } else {
-      const name = selectedSkillPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'refined-skill';
-      setCustomTargetPath(`~/.agents/skills/${name}-lite/SKILL.md`);
-    }
-    setPreview(null);
-  }, [targetType, selectedSkillPath]);
-
-  const handleAnalyze = async () => {
-    if (!selectedSkillPath.trim()) return;
-    setAnalyzing(true);
-    setError(null);
-    setPreview(null);
-    setApplied(null);
-    setRolledBack(false);
-    try {
-      const result = await onAnalyze(selectedSkillPath.trim());
-      setCards(result);
-      // 默认只勾选“保留精华”
-      const initialChecked: Record<string, boolean> = {};
-      for (const card of result) {
-        initialChecked[card.id] = card.bucket === 'keep';
+  const runAnalyze = useCallback(
+    async (dir: string) => {
+      if (!dir) return;
+      setAnalyzing(true);
+      try {
+        const list = await onAnalyze(dir);
+        setCards(list);
+        // 默认仅勾选「保留」分组
+        setSelectedIds(new Set(list.filter((c) => c.bucket === 'keep').map((c) => c.id)));
+        setExpandedId(null);
+      } finally {
+        setAnalyzing(false);
       }
-      setCheckedIds(initialChecked);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '拆解规则卡片失败。');
+    },
+    [onAnalyze],
+  );
+
+  useEffect(() => {
+    if (defaultPath) {
+      setSelectedSkillDir(defaultPath);
+      void runAnalyze(defaultPath);
+    }
+  }, [defaultPath, runAnalyze]);
+
+  const toggleCard = (id: string, next: boolean) => {
+    setSelectedIds((prev) => {
+      const copy = new Set(prev);
+      if (next) copy.add(id);
+      else copy.delete(id);
+      return copy;
+    });
+  };
+
+  const keepCards = useMemo(() => cards.filter((c) => c.bucket === 'keep'), [cards]);
+  const bloatCards = useMemo(() => cards.filter((c) => c.bucket === 'bloat_degrade'), [cards]);
+  const conflictCards = useMemo(() => cards.filter((c) => c.bucket === 'conflict'), [cards]);
+
+  const chosenCards = useMemo(
+    () => cards.filter((c) => selectedIds.has(c.id)),
+    [cards, selectedIds],
+  );
+
+  const selectedTokens = useMemo(
+    () => chosenCards.reduce((sum, c) => sum + c.estimatedTokens, 0),
+    [chosenCards],
+  );
+
+  const targetPath = TARGET_PATHS[targetMode];
+
+  const handleOpenPreview = async () => {
+    if (chosenCards.length === 0 || previewing) return;
+    setPreviewing(true);
+    try {
+      const res = await onPreview(chosenCards, targetPath);
+      setPreviewData(res);
     } finally {
-      setAnalyzing(false);
+      setPreviewing(false);
     }
   };
 
-  const selectedCards = cards.filter((c) => checkedIds[c.id]);
-  const selectedTokens = selectedCards.reduce((sum, c) => sum + c.estimatedTokens, 0);
-
-  const handlePreview = async () => {
-    if (selectedCards.length === 0) return;
-    setBusy(true);
-    setError(null);
+  const handleConfirmApply = async () => {
+    if (!previewData || applying) return;
+    setApplying(true);
     try {
-      const result = await onPreview(selectedCards, customTargetPath.trim() || 'AGENTS.md');
-      setPreview(result);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '生成 Diff 预览失败。');
+      const res = await onApply(chosenCards, targetPath);
+      setLastBackupPath(res.backupPath);
+      setPreviewData(null);
     } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleApply = async () => {
-    if (selectedCards.length === 0) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await onApply(selectedCards, customTargetPath.trim() || 'AGENTS.md');
-      setApplied(result);
-      setRolledBack(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '落盘写入失败。');
-    } finally {
-      setBusy(false);
+      setApplying(false);
     }
   };
 
   const handleRollback = async () => {
-    if (!applied) return;
-    setBusy(true);
-    setError(null);
+    if (!lastBackupPath || rollingBack) return;
+    setRollingBack(true);
     try {
-      await onRollback(applied.backupPath);
-      setRolledBack(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '回滚失败。');
+      await onRollback(lastBackupPath);
+      setLastBackupPath(null);
     } finally {
-      setBusy(false);
+      setRollingBack(false);
     }
   };
 
-  return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-ink">规则瘦身与自定义工坊</h1>
-        <p className="mt-1 text-sm text-muted">
-          把臃肿旧 Skill 拆解为三栏卡片，勾选精华后通过托管区块无损写入 <span className="font-mono text-ink">AGENTS.md</span> 或导出极简新 <span className="font-mono text-ink">SKILL.md</span>。
-        </p>
-      </div>
-
-      {/* 步骤 1：选择 Skill 与目标 */}
-      <section className="sg-surface p-4 space-y-3">
-        <div className="flex flex-col sm:flex-row gap-2">
-          <select
-            value={selectedSkillPath}
-            onChange={(e) => setSelectedSkillPath(e.target.value)}
-            className="flex-1 min-w-0 rounded-lg border border-borderline bg-white px-3 py-2 text-sm text-ink focus:outline-none focus:border-ink"
-          >
-            {reports.length === 0 ? <option value="">暂无可选 Skill</option> : null}
-            {reports.map((r) => (
-              <option key={r.id} value={r.sourcePath}>
-                {r.skillName}（约 {r.estimatedTokens} Tokens）
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            className="sg-btn-primary shrink-0"
-            disabled={analyzing || !selectedSkillPath}
-            onClick={handleAnalyze}
-          >
-            <Scissors className="h-4 w-4" />
-            {analyzing ? '正在拆解卡片...' : '拆解为三栏卡片'}
-          </button>
-        </div>
-
-        <div className="flex flex-col sm:flex-row sm:items-center gap-3 pt-2 border-t border-borderline text-xs">
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => setTargetType('agents_md')}
-              className={`rounded-full px-3 py-1 border transition-colors ${
-                targetType === 'agents_md'
-                  ? 'bg-ink text-white border-ink'
-                  : 'bg-white text-muted border-borderline hover:text-ink'
-              }`}
-            >
-              无损写 AGENTS.md 托管块
-            </button>
-            <button
-              type="button"
-              onClick={() => setTargetType('new_skill')}
-              className={`rounded-full px-3 py-1 border transition-colors ${
-                targetType === 'new_skill'
-                  ? 'bg-ink text-white border-ink'
-                  : 'bg-white text-muted border-borderline hover:text-ink'
-              }`}
-            >
-              导出极简新 SKILL.md
-            </button>
-          </div>
-          <input
-            type="text"
-            value={customTargetPath}
-            onChange={(e) => setCustomTargetPath(e.target.value)}
-            className="flex-1 min-w-0 rounded border border-borderline bg-white px-2.5 py-1 font-mono text-xs text-ink focus:outline-none focus:border-ink"
-          />
-        </div>
-      </section>
-
-      {error ? (
-        <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5 text-sm text-[#991B1B]">
-          {error}
-        </div>
-      ) : null}
-
-      {/* 步骤 2：三栏勾选卡片 */}
-      {cards.length === 0 ? (
-        <EmptyState
-          icon={<Sparkles className="h-5 w-5" />}
-          title="尚未拆解规则卡片"
-          description="选择一个旧或臃肿的 Skill，点击「拆解为三栏卡片」，即可可视化筛选保留精华并预览红绿 Diff。"
-        />
-      ) : (
-        <>
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-            {(['keep', 'bloat_degrade', 'conflict'] as const).map((bucket) => {
-              const meta = BUCKET_META[bucket];
-              const bucketCards = cards.filter((c) => c.bucket === bucket);
-              return (
-                <div key={bucket} className="sg-card p-4 flex flex-col gap-3 min-w-0">
-                  <div className="flex items-start justify-between gap-2 pb-2 border-b border-borderline">
-                    <div className="min-w-0">
-                      <span
-                        className="inline-block rounded-full px-2.5 py-0.5 text-xs font-medium"
-                        style={{ backgroundColor: meta.badgeBg, color: meta.badgeText }}
-                      >
-                        {meta.title}
-                      </span>
-                      <p className="mt-1 text-[11px] text-muted">{meta.subtitle}</p>
+  const renderBucket = (title: string, list: DistillRuleCard[]) => (
+    <div>
+      <GroupSectionTitle title={title} count={list.length} />
+      <div className="macos-group">
+        {list.length === 0 ? (
+          <EmptyStateRow text="暂无规则条目" />
+        ) : (
+          list.map((card) => {
+            const checked = selectedIds.has(card.id);
+            const expanded = expandedId === card.id;
+            return (
+              <div key={card.id} className="macos-row">
+                <div className="h-[50px] px-3.5 md:px-4 flex items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    <div onClick={(e) => e.stopPropagation()} className="shrink-0">
+                      <MacSwitch
+                        checked={checked}
+                        onChange={(next) => toggleCard(card.id, next)}
+                      />
                     </div>
-                    <span className="font-mono text-xs text-muted shrink-0">{bucketCards.length}</span>
+                    <button
+                      type="button"
+                      onClick={() => setExpandedId(expanded ? null : card.id)}
+                      className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
+                    >
+                      <span className="text-[13.5px] font-medium text-[#1D1D1F] truncate">
+                        {card.title}
+                      </span>
+                    </button>
                   </div>
 
-                  {bucketCards.length === 0 ? (
-                    <p className="text-xs text-muted py-4 text-center">该栏暂无条款</p>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {bucketCards.map((card) => {
-                        const checked = Boolean(checkedIds[card.id]);
-                        return (
-                          <label
-                            key={card.id}
-                            className={`block cursor-pointer rounded-lg border p-3 transition-colors ${
-                              checked
-                                ? 'border-ink bg-white'
-                                : 'border-borderline bg-surface/60 hover:bg-surface'
-                            }`}
-                          >
-                            <div className="flex items-start gap-2">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) =>
-                                  setCheckedIds((prev) => ({ ...prev, [card.id]: e.target.checked }))
-                                }
-                                className="mt-0.5 rounded border-gray-300 text-ink focus:ring-0"
-                              />
-                              <div className="min-w-0 flex-1">
-                                <div className="flex flex-wrap items-center justify-between gap-1">
-                                  <span className="text-xs font-semibold text-ink break-words">{card.title}</span>
-                                  <span className="text-[11px] font-mono text-muted shrink-0">
-                                    {card.estimatedTokens}t
-                                  </span>
-                                </div>
-                                <p className="mt-1 text-xs text-ink/90 leading-relaxed break-words">{card.content}</p>
-                                <p className="mt-1.5 text-[11px] text-muted leading-relaxed">{card.reason}</p>
-                              </div>
-                            </div>
-                          </label>
-                        );
-                      })}
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setExpandedId(expanded ? null : card.id)}
+                    className="flex items-center gap-2 shrink-0 text-[#6E6E73] hover:text-[#1D1D1F]"
+                  >
+                    <span className="font-mono tabular-nums text-[12px]">
+                      {card.estimatedTokens} tok
+                    </span>
+                    {expanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 text-[#AEAEB2]" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 text-[#AEAEB2]" />
+                    )}
+                  </button>
                 </div>
-              );
-            })}
+
+                {expanded ? (
+                  <div className="px-4 pb-3 pt-0.5 space-y-1.5">
+                    <div className="rounded-[8px] bg-[#F5F5F7] px-3 py-2 text-[12.5px] text-[#1D1D1F] leading-relaxed">
+                      {card.content}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="pb-20">
+      <PageHeader title="规则瘦身" />
+
+      {/* Skill 下拉选择行 + 分析按钮 */}
+      <div className="macos-group p-2 mb-4 flex items-center gap-2">
+        <select
+          value={selectedSkillDir}
+          onChange={(e) => setSelectedSkillDir(e.target.value)}
+          aria-label="选择技能"
+          className="macos-input flex-1 min-w-0 bg-white"
+        >
+          {reports.length === 0 ? <option value="">暂无技能</option> : null}
+          {reports.map((r) => (
+            <option key={r.id} value={r.sourcePath}>
+              {r.skillName} ({r.estimatedTokens} tok)
+            </option>
+          ))}
+          {selectedSkillDir && !reports.some((r) => r.sourcePath === selectedSkillDir) ? (
+            <option value={selectedSkillDir}>{selectedSkillDir}</option>
+          ) : null}
+        </select>
+
+        <button
+          type="button"
+          disabled={analyzing || !selectedSkillDir}
+          onClick={() => void runAnalyze(selectedSkillDir)}
+          className="macos-btn-primary shrink-0"
+        >
+          {analyzing ? '分析中' : '分析'}
+        </button>
+      </div>
+
+      {/* 三个简洁分组列表 */}
+      <div className="space-y-4">
+        {renderBucket('保留', keepCards)}
+        {renderBucket('建议移除', bloatCards)}
+        {renderBucket('冲突', conflictCards)}
+      </div>
+
+      {/* 底部固定极简操作条 */}
+      <div className="fixed bottom-0 left-0 md:left-[216px] right-0 z-20 bg-[#F5F5F7]/90 backdrop-blur-xl border-t border-black/[0.08]">
+        <div className="mx-auto max-w-[880px] px-3.5 md:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <SegmentedControl<TargetMode>
+              value={targetMode}
+              onChange={setTargetMode}
+              options={[
+                { value: 'agents_md', label: 'AGENTS.md' },
+                { value: 'skill_md', label: 'SKILL.md' },
+              ]}
+            />
+            <span className="font-mono tabular-nums text-[12px] text-[#6E6E73]">
+              {selectedTokens} tok
+            </span>
           </div>
 
-          {/* 底部操作条 */}
-          <div className="sg-surface p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div className="text-xs text-muted">
-              已勾选 <span className="font-mono font-semibold text-ink">{selectedCards.length}</span> 条 · 预计{' '}
-              <span className="font-mono font-semibold text-ink">{selectedTokens.toLocaleString()}</span> Tokens
-            </div>
-            <div className="flex flex-wrap gap-2">
+          <div className="flex items-center gap-2 ml-auto">
+            {lastBackupPath ? (
+              <>
+                <span
+                  className="hidden sm:inline font-mono text-[11px] text-[#6E6E73] truncate max-w-[190px]"
+                  title={lastBackupPath}
+                >
+                  {lastBackupPath}
+                </span>
+                <button
+                  type="button"
+                  disabled={rollingBack}
+                  onClick={() => void handleRollback()}
+                  className="macos-btn-secondary"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>撤销回滚</span>
+                </button>
+              </>
+            ) : null}
+
+            <button
+              type="button"
+              disabled={previewing || chosenCards.length === 0}
+              onClick={() => void handleOpenPreview()}
+              className="macos-btn-primary"
+            >
+              {previewing ? '生成中' : '预览差异'}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* 红绿 Unified Diff 弹窗 */}
+      <MacModal
+        open={Boolean(previewData)}
+        title={previewData ? previewData.targetPath : '差异预览'}
+        onClose={() => setPreviewData(null)}
+        maxWidthClass="max-w-[640px]"
+        footer={
+          previewData ? (
+            <>
               <button
                 type="button"
-                className="sg-btn-secondary"
-                disabled={busy || selectedCards.length === 0}
-                onClick={handlePreview}
+                onClick={() => setPreviewData(null)}
+                className="macos-btn-secondary"
               >
-                <FileDiff className="h-4 w-4" />
-                生成 Unified Diff 预览
+                取消
               </button>
               <button
                 type="button"
-                className="sg-btn-primary"
-                disabled={busy || selectedCards.length === 0}
-                onClick={handleApply}
+                disabled={applying}
+                onClick={() => void handleConfirmApply()}
+                className="macos-btn-primary"
               >
-                <Check className="h-4 w-4" />
-                自动备份并确认落盘
+                {applying ? '写入中' : '确认写入'}
               </button>
-            </div>
-          </div>
-        </>
-      )}
-
-      {/* 红绿 Unified Diff 预览面板 */}
-      {preview ? (
-        <section className="sg-card overflow-hidden">
-          <div className="px-4 py-2.5 bg-surface border-b border-borderline flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-mono font-medium text-ink break-all">Diff 预览：{preview.targetPath}</span>
-            <span className="font-mono text-muted">预计托管块 {preview.estimatedTokens} Tokens</span>
-          </div>
-          <div className="p-3 font-mono text-xs leading-relaxed space-y-0.5 bg-white">
-            {preview.diff.split('\n').map((line, idx) => {
-              let cls = 'text-muted px-2 py-0.5 rounded whitespace-pre-wrap break-all';
-              if (line.startsWith('+') && !line.startsWith('+++')) {
-                cls = 'bg-[#ECFDF5] text-[#065F46] px-2 py-0.5 rounded whitespace-pre-wrap break-all';
-              } else if (line.startsWith('-') && !line.startsWith('---')) {
-                cls = 'bg-[#FEF2F2] text-[#991B1B] px-2 py-0.5 rounded whitespace-pre-wrap break-all';
-              } else if (line.startsWith('@@')) {
-                cls = 'bg-[#EFF6FF] text-[#1E40AF] px-2 py-0.5 rounded whitespace-pre-wrap break-all';
-              }
+            </>
+          ) : null
+        }
+      >
+        {previewData ? (
+          <div className="rounded-[8px] border border-[#E5E5EA] overflow-hidden font-mono text-[11.5px] leading-relaxed">
+            {previewData.diff.split('\n').map((line, index) => {
+              const isAdd = line.startsWith('+') && !line.startsWith('+++');
+              const isDel = line.startsWith('-') && !line.startsWith('---');
+              const isHunk = line.startsWith('@@') || line.startsWith('---') || line.startsWith('+++');
+              const cls = isAdd
+                ? 'bg-[#EBF9EE] text-[#156E2E]'
+                : isDel
+                  ? 'bg-[#FFECEB] text-[#C41E14]'
+                  : isHunk
+                    ? 'bg-[#F5F5F7] text-[#6E6E73]'
+                    : 'bg-white text-[#1D1D1F]';
               return (
-                <div key={idx} className={cls}>
+                <div key={index} className={`px-3 py-0.5 whitespace-pre-wrap break-all ${cls}`}>
                   {line || ' '}
                 </div>
               );
             })}
           </div>
-        </section>
-      ) : null}
-
-      {/* 落盘成功与一键回滚 */}
-      {applied ? (
-        <div
-          className={`rounded-xl border px-4 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
-            rolledBack
-              ? 'border-borderline bg-surface text-ink'
-              : 'border-[#A7F3D0] bg-[#ECFDF5] text-[#065F46]'
-          }`}
-        >
-          <div className="min-w-0 text-sm">
-            <div className="font-semibold">
-              {rolledBack ? '已按备份一键回滚完成' : '已自动备份并无损写入托管区块'}
-            </div>
-            <div className="mt-1 text-xs font-mono break-all">
-              目标：{applied.targetPath} · 备份：{applied.backupPath}
-            </div>
-          </div>
-          {!rolledBack ? (
-            <button
-              type="button"
-              className="sg-btn-secondary shrink-0"
-              disabled={busy}
-              onClick={handleRollback}
-            >
-              <RotateCcw className="h-4 w-4" />
-              一键回滚
-            </button>
-          ) : null}
-        </div>
-      ) : null}
+        ) : null}
+      </MacModal>
     </div>
   );
 }

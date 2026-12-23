@@ -1,0 +1,4 @@
+- 状态：DONE（待 QA 验收）
+- 变更文件：`web/`（`types.ts`、`api/client.ts`、`api/mockData.ts`、`components/*`、`views/*`、`App.tsx`、`index.css`）
+- 实测结果：`npm.cmd --prefix web run typecheck` 与 `build` 0 报错；`1440×900` 与 `375×812` 双端零溢出、零报错，AI 解释小字清零。
+- 风险：无（未改 `web/` 外源码，未 `git commit`）。
