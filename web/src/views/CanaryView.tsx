@@ -1,151 +1,442 @@
-import { useState } from 'react';
-import { Activity, Info, Play } from 'lucide-react';
-import { CanaryStatusBadge, ScoreBar } from '../components/StatusBadge';
-import { EmptyState } from '../components/Primitives';
-import type { CanaryRunResult } from '../types';
+import { useState, type FormEvent } from 'react';
+import { ChevronRight, Play, Plus } from 'lucide-react';
+import {
+  EmptyStateRow,
+  GroupSectionTitle,
+  MacModal,
+  PageHeader,
+  SegmentedControl,
+  SlideDrawer,
+} from '../components/Primitives';
+import {
+  PillTag,
+  StatusDot,
+  canaryStatusToDot,
+  canaryStatusToLabel,
+} from '../components/StatusBadge';
+import type { CanaryProfile, CanaryProvider, CanaryRunResult } from '../types';
+
+type CanaryTab = 'profiles' | 'history';
+
+const DEFAULT_URLS: Record<CanaryProvider, string> = {
+  openai: 'https://api.openai.com/v1',
+  gemini: 'https://generativelanguage.googleapis.com/v1beta',
+};
+
+const DEFAULT_ENVS: Record<CanaryProvider, string> = {
+  openai: 'OPENAI_API_KEY',
+  gemini: 'GEMINI_API_KEY',
+};
 
 export function CanaryView({
+  profiles,
   history,
   running,
-  onRun,
+  onSaveProfiles,
+  onRunSingle,
+  onRunBenchmark,
 }: {
+  profiles: CanaryProfile[];
   history: CanaryRunResult[];
   running: boolean;
-  onRun: (modelLabel?: string) => Promise<void>;
+  onSaveProfiles: (next: CanaryProfile[]) => Promise<void>;
+  onRunSingle: (profile: CanaryProfile) => Promise<void>;
+  onRunBenchmark: () => Promise<void>;
 }) {
-  const [modelLabel, setModelLabel] = useState('');
-  const latest = history[0] ?? null;
+  const [tab, setTab] = useState<CanaryTab>('history');
+  const [selectedRun, setSelectedRun] = useState<CanaryRunResult | null>(null);
+  const [testingName, setTestingName] = useState<string | null>(null);
+
+  const [modalOpen, setModalOpen] = useState(false);
+  const [name, setName] = useState('');
+  const [provider, setProvider] = useState<CanaryProvider>('openai');
+  const [apiUrl, setApiUrl] = useState(DEFAULT_URLS.openai);
+  const [model, setModel] = useState('');
+  const [apiKeyEnv, setApiKeyEnv] = useState(DEFAULT_ENVS.openai);
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  const handleProviderChange = (next: CanaryProvider) => {
+    setProvider(next);
+    setApiUrl(DEFAULT_URLS[next]);
+    setApiKeyEnv(DEFAULT_ENVS[next]);
+  };
+
+  const handleCreateProfile = async (e: FormEvent) => {
+    e.preventDefault();
+    const cleanName = name.trim();
+    const cleanModel = model.trim();
+    const cleanUrl = apiUrl.trim() || DEFAULT_URLS[provider];
+    // 强制规范化为环境变量名（大写字母+数字+下划线），杜绝明文密钥落盘
+    const sanitizedEnv = apiKeyEnv
+      .trim()
+      .replace(/[^a-zA-Z0-9_]/g, '_')
+      .toUpperCase();
+
+    if (!cleanName || !cleanModel || !sanitizedEnv || savingProfile) return;
+    if (/^(SK_|SK-|AIZA)/i.test(apiKeyEnv.trim())) return;
+
+    setSavingProfile(true);
+    try {
+      const next: CanaryProfile[] = [
+        ...profiles.filter((p) => p.name !== cleanName),
+        {
+          name: cleanName,
+          provider,
+          apiUrl: cleanUrl,
+          model: cleanModel,
+          apiKeyEnv: sanitizedEnv,
+        },
+      ];
+      await onSaveProfiles(next);
+      setModalOpen(false);
+      setName('');
+      setModel('');
+      setTab('profiles');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const handleDeleteProfile = async (targetName: string) => {
+    await onSaveProfiles(profiles.filter((p) => p.name !== targetName));
+  };
+
+  const handleTestSingle = async (profile: CanaryProfile) => {
+    setTestingName(profile.name);
+    try {
+      await onRunSingle(profile);
+      setTab('history');
+    } finally {
+      setTestingName(null);
+    }
+  };
+
+  const handleBenchmark = async () => {
+    await onRunBenchmark();
+    setTab('history');
+  };
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-xl font-semibold tracking-tight text-ink">模型智商金丝雀探针</h1>
-        <p className="mt-1 text-sm text-muted">
-          用 6 道固定基准题快速检测当前模型是否出现暗中降智、延迟骤增或指令遵循退化。
-        </p>
-      </div>
+    <div>
+      <PageHeader
+        title="模型探针"
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => setModalOpen(true)}
+              className="macos-btn-secondary"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>新增配置</span>
+            </button>
+            <button
+              type="button"
+              disabled={running}
+              onClick={() => void handleBenchmark()}
+              className="macos-btn-primary"
+            >
+              <Play className="h-3 w-3 fill-current" />
+              <span>{running ? '横评中' : '运行横评'}</span>
+            </button>
+          </>
+        }
+      />
 
-      {/* 顶部醒目省 Token 声明 */}
-      <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-3 flex items-start gap-2.5 text-sm text-[#1E40AF]">
-        <Info className="h-4 w-4 mt-0.5 shrink-0" />
-        <p className="leading-relaxed">
-          <strong>按需手动运行，单次约 3K–5K Token，绝不后台偷跑。</strong>
-          未点击运行按钮前，金丝雀探针消耗严格为 0 Token。
-        </p>
-      </div>
-
-      {/* 触发栏 */}
-      <div className="sg-surface p-4 flex flex-col sm:flex-row sm:items-center gap-3">
-        <input
-          type="text"
-          value={modelLabel}
-          onChange={(e) => setModelLabel(e.target.value)}
-          placeholder="可选：模型标签（默认使用宿主当前配置）"
-          className="flex-1 min-w-0 rounded-lg border border-borderline bg-white px-3 py-2 text-sm text-ink placeholder:text-muted focus:outline-none focus:border-ink"
+      <div className="mb-3">
+        <SegmentedControl<CanaryTab>
+          value={tab}
+          onChange={setTab}
+          fullWidthOnMobile
+          options={[
+            { value: 'profiles', label: 'Profile 配置', count: profiles.length },
+            { value: 'history', label: '历史记录', count: history.length },
+          ]}
         />
-        <button
-          type="button"
-          className="sg-btn-primary shrink-0"
-          disabled={running}
-          onClick={() => onRun(modelLabel.trim() || undefined)}
-        >
-          <Play className={`h-4 w-4 ${running ? 'animate-pulse' : ''}`} />
-          {running ? '正在执行 6 题探测...' : '手动运行金丝雀探针'}
-        </button>
       </div>
 
-      {!latest ? (
-        <EmptyState
-          icon={<Activity className="h-5 w-5" />}
-          title="尚未运行过金丝雀探针"
-          description="点击上方「手动运行金丝雀探针」建立第一条模型质量基线，后续可随时一键对照是否波动。"
-        />
-      ) : (
-        <>
-          {/* 最新结果概览 */}
-          <section className="sg-card p-5 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <CanaryStatusBadge status={latest.status} size="lg" />
-                  <span className="text-xs font-mono text-muted">{latest.modelLabel}</span>
-                </div>
-                <p className="mt-2 text-sm text-ink leading-relaxed">{latest.summary}</p>
-              </div>
-              <div className="flex gap-5 shrink-0">
-                <div>
-                  <div className="text-[11px] text-muted">综合得分</div>
-                  <div className="text-2xl font-semibold font-mono text-ink">{latest.totalScore}</div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-muted">首字 TTFT</div>
-                  <div className="text-lg font-semibold font-mono text-ink">{Math.round(latest.avgTtftMs)}ms</div>
-                </div>
-                <div>
-                  <div className="text-[11px] text-muted">吞吐速度</div>
-                  <div className="text-lg font-semibold font-mono text-ink">{latest.tokensPerSec.toFixed(1)}/s</div>
-                </div>
-              </div>
-            </div>
-
-            {/* 6 题得分条 */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-4 border-t border-borderline">
-              {latest.probeDetails.map((probe) => (
-                <div key={probe.probeId} className="rounded-lg bg-surface border border-borderline p-3 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="font-medium text-ink">
-                      <span className="font-mono text-muted mr-1.5">{probe.probeId}</span>
-                      {probe.name}
+      {tab === 'profiles' ? (
+        <div className="macos-group">
+          {profiles.length === 0 ? (
+            <EmptyStateRow text="暂无探针配置" />
+          ) : (
+            profiles.map((prof) => {
+              const isTesting = testingName === prof.name;
+              return (
+                <div
+                  key={prof.name}
+                  className="macos-row h-[50px] px-3.5 md:px-4 flex items-center justify-between gap-2.5"
+                >
+                  <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <span className="text-[13.5px] font-medium text-[#1D1D1F] truncate max-w-[120px] sm:max-w-[170px] shrink-0">
+                      {prof.name}
                     </span>
-                    <span
-                      className={`font-medium shrink-0 ${
-                        probe.passed ? 'text-[#065F46]' : 'text-[#991B1B]'
-                      }`}
-                    >
-                      {probe.passed ? '通过' : '失分'}
+                    <PillTag>{prof.provider === 'openai' ? 'OpenAI' : 'Gemini'}</PillTag>
+                    <span className="font-mono text-[12px] text-[#6E6E73] truncate">
+                      {prof.model}
+                    </span>
+                    <span className="hidden md:inline font-mono text-[11px] text-[#86868B] truncate">
+                      ${prof.apiKeyEnv}
                     </span>
                   </div>
-                  <ScoreBar label={`TTFT ${Math.round(probe.ttftMs)}ms`} value={probe.score} />
-                  <p className="text-xs text-muted leading-relaxed">{probe.reason}</p>
-                </div>
-              ))}
-            </div>
-          </section>
 
-          {/* 历史基线对照表 */}
-          <section className="space-y-2.5">
-            <h2 className="text-sm font-semibold text-ink">历史基线对照（{history.length}）</h2>
-            <div className="sg-card overflow-hidden">
-              <div className="divide-y divide-borderline">
-                {history.map((item) => (
-                  <div
-                    key={item.runId}
-                    className="px-4 py-3 grid grid-cols-1 sm:grid-cols-12 gap-2 sm:items-center text-xs"
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={running || isTesting}
+                      onClick={() => void handleTestSingle(prof)}
+                      className="macos-btn-secondary !h-[26px] !px-2.5"
+                    >
+                      {isTesting ? '测试中' : '测试'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={running || isTesting}
+                      onClick={() => void handleDeleteProfile(prof.name)}
+                      className="macos-btn-danger-ghost"
+                    >
+                      删除
+                    </button>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      ) : (
+        <div className="macos-group">
+          {history.length === 0 ? (
+            <EmptyStateRow text="暂无历史记录" />
+          ) : (
+            <>
+              {/* 紧凑表头 */}
+              <div className="macos-row h-[34px] px-3.5 md:px-4 bg-[#FAFAFC] grid grid-cols-[minmax(0,1fr)_64px_48px_64px_20px] sm:grid-cols-[minmax(0,1.4fr)_86px_64px_84px_88px_20px] items-center gap-2 text-[11px] font-medium text-[#86868B]">
+                <span>模型</span>
+                <span>方式</span>
+                <span className="text-right">得分</span>
+                <span className="text-right">TTFT</span>
+                <span className="hidden sm:inline text-right">速度</span>
+                <span />
+              </div>
+
+              {history.map((run) => {
+                const modeText = run.mode === 'session_blind' ? '对话盲测' : 'API';
+                return (
+                  <button
+                    key={run.runId}
+                    type="button"
+                    onClick={() => setSelectedRun(run)}
+                    className="macos-row macos-row-indented w-full h-[50px] px-3.5 md:px-4 grid grid-cols-[minmax(0,1fr)_64px_48px_64px_20px] sm:grid-cols-[minmax(0,1.4fr)_86px_64px_84px_88px_20px] items-center gap-2 text-left hover:bg-black/[0.025] transition-colors"
                   >
-                    <div className="sm:col-span-3 font-mono text-muted truncate">
-                      {new Date(item.timestamp).toLocaleString('zh-CN', {
-                        month: '2-digit',
-                        day: '2-digit',
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <StatusDot color={canaryStatusToDot(run.status)} size={8} />
+                      <span className="font-mono text-[13px] font-medium text-[#1D1D1F] truncate">
+                        {run.profileName || run.modelLabel}
+                      </span>
+                    </span>
+
+                    <span>
+                      <PillTag>{modeText}</PillTag>
+                    </span>
+
+                    <span className="font-mono tabular-nums text-[13px] font-semibold text-[#1D1D1F] text-right">
+                      {run.totalScore}
+                    </span>
+
+                    <span className="font-mono tabular-nums text-[12px] text-[#6E6E73] text-right">
+                      {Math.round(run.avgTtftMs)}ms
+                    </span>
+
+                    <span className="hidden sm:inline font-mono tabular-nums text-[12px] text-[#6E6E73] text-right">
+                      {run.tokensPerSec.toFixed(1)} tok/s
+                    </span>
+
+                    <ChevronRight className="h-4 w-4 text-[#AEAEB2] justify-self-end" />
+                  </button>
+                );
+              })}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* 右侧抽屉：8 题逐题对错点阵与原因 */}
+      <SlideDrawer
+        open={Boolean(selectedRun)}
+        title={selectedRun ? selectedRun.profileName || selectedRun.modelLabel : ''}
+        headerExtra={
+          selectedRun ? <StatusDot color={canaryStatusToDot(selectedRun.status)} size={9} /> : null
+        }
+        onClose={() => setSelectedRun(null)}
+      >
+        {selectedRun ? (
+          <>
+            <div className="macos-group p-3.5 space-y-3">
+              <div className="flex items-center justify-between text-[12.5px]">
+                <div className="flex items-center gap-2">
+                  <StatusDot color={canaryStatusToDot(selectedRun.status)} size={8} />
+                  <span className="font-medium text-[#1D1D1F]">
+                    {canaryStatusToLabel(selectedRun.status)}
+                  </span>
+                  <PillTag>{selectedRun.mode === 'session_blind' ? '对话盲测' : 'API'}</PillTag>
+                </div>
+                <span className="font-mono tabular-nums text-[13px] font-semibold text-[#1D1D1F]">
+                  {selectedRun.totalScore} 分
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#E5E5EA] text-[12px]">
+                <div className="flex items-center justify-between">
+                  <span className="text-[#6E6E73]">TTFT</span>
+                  <span className="font-mono tabular-nums text-[#1D1D1F]">
+                    {Math.round(selectedRun.avgTtftMs)}ms
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-[#6E6E73]">速度</span>
+                  <span className="font-mono tabular-nums text-[#1D1D1F]">
+                    {selectedRun.tokensPerSec.toFixed(1)} tok/s
+                  </span>
+                </div>
+              </div>
+
+              {/* 8 题对错点阵 */}
+              <div className="pt-2 border-t border-[#E5E5EA]">
+                <div className="grid grid-cols-8 gap-1.5">
+                  {selectedRun.probeDetails.map((probe) => (
+                    <div
+                      key={probe.probeId}
+                      className="flex flex-col items-center justify-center rounded-[6px] bg-[#F5F5F7] py-1.5 gap-1"
+                    >
+                      <StatusDot color={probe.passed ? 'green' : 'red'} size={7} />
+                      <span className="font-mono text-[10px] text-[#6E6E73]">
+                        {probe.probeId}
+                      </span>
                     </div>
-                    <div className="sm:col-span-3 font-mono text-ink truncate">{item.modelLabel}</div>
-                    <div className="sm:col-span-2">
-                      <CanaryStatusBadge status={item.status} size="sm" />
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <GroupSectionTitle title="逐题结果" count={selectedRun.probeDetails.length} />
+              <div className="macos-group">
+                {selectedRun.probeDetails.map((probe) => (
+                  <div
+                    key={probe.probeId}
+                    className="macos-row macos-row-indented px-3.5 py-2.5 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <StatusDot color={probe.passed ? 'green' : 'red'} size={7} />
+                        <span className="font-mono text-[12px] text-[#6E6E73]">
+                          {probe.probeId}
+                        </span>
+                        <span className="text-[13px] font-medium text-[#1D1D1F] truncate">
+                          {probe.name}
+                        </span>
+                      </div>
+                      <span className="font-mono tabular-nums text-[11px] text-[#6E6E73] shrink-0">
+                        {Math.round(probe.ttftMs)}ms
+                      </span>
                     </div>
-                    <div className="sm:col-span-4 flex flex-wrap sm:justify-end gap-x-4 gap-y-1 font-mono text-ink">
-                      <span>分 {item.totalScore}</span>
-                      <span>TTFT {Math.round(item.avgTtftMs)}ms</span>
-                      <span>{item.tokensPerSec.toFixed(1)} tok/s</span>
+                    <div className="pl-[15px] text-[12px] text-[#6E6E73]">
+                      {probe.reason}
                     </div>
                   </div>
                 ))}
               </div>
             </div>
-          </section>
-        </>
-      )}
+          </>
+        ) : null}
+      </SlideDrawer>
+
+      {/* 新增 Profile 弹窗（仅存环境变量名，严禁明文 API Key） */}
+      <MacModal
+        open={modalOpen}
+        title="新增配置"
+        onClose={() => setModalOpen(false)}
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              className="macos-btn-secondary"
+            >
+              取消
+            </button>
+            <button
+              type="submit"
+              form="canary-profile-form"
+              disabled={savingProfile || !name.trim() || !model.trim() || !apiKeyEnv.trim()}
+              className="macos-btn-primary"
+            >
+              保存
+            </button>
+          </>
+        }
+      >
+        <form id="canary-profile-form" onSubmit={handleCreateProfile} className="space-y-3">
+          <div className="space-y-1">
+            <label className="block text-[12px] text-[#6E6E73]">名称</label>
+            <input
+              type="text"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="GPT-5.4 主力"
+              required
+              className="macos-input w-full"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-[12px] text-[#6E6E73]">服务商</label>
+            <SegmentedControl<CanaryProvider>
+              value={provider}
+              onChange={handleProviderChange}
+              options={[
+                { value: 'openai', label: 'OpenAI' },
+                { value: 'gemini', label: 'Gemini' },
+              ]}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-[12px] text-[#6E6E73]">接口地址</label>
+            <input
+              type="text"
+              value={apiUrl}
+              onChange={(e) => setApiUrl(e.target.value)}
+              required
+              className="macos-input w-full font-mono text-[12px]"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-[12px] text-[#6E6E73]">模型</label>
+            <input
+              type="text"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+              placeholder={provider === 'openai' ? 'gpt-5.4' : 'gemini-3.1-pro'}
+              required
+              className="macos-input w-full font-mono text-[12px]"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-[12px] text-[#6E6E73]">环境变量名</label>
+            <input
+              type="text"
+              value={apiKeyEnv}
+              onChange={(e) => setApiKeyEnv(e.target.value)}
+              placeholder="OPENAI_API_KEY"
+              required
+              className="macos-input w-full font-mono text-[12px]"
+            />
+          </div>
+        </form>
+      </MacModal>
     </div>
   );
 }
