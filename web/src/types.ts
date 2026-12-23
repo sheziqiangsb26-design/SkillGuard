@@ -1,0 +1,148 @@
+// 与 src/core/types.ts 及 src/core/api-contract.ts 严格对齐的前端镜像类型（保持 web/ 独立构建不跨目录依赖）
+
+export type RatingLevel = 'excellent' | 'good' | 'caution' | 'danger';
+export type Severity = 'critical' | 'high' | 'medium' | 'low';
+export type RuleCategory =
+  | 'R1_MALWARE'
+  | 'R2_EXFIL'
+  | 'R3_EVASION'
+  | 'R4_INJECTION'
+  | 'R5_ESCALATION'
+  | 'R6_SCRIPT_AST'
+  | 'R7_BLOAT'
+  | 'R8_MD_EXFIL'
+  | 'R9_TOOL_SHADOW'
+  | 'R10_SUPPLY_SPLIT';
+
+export interface RuleHit {
+  ruleId: string;
+  category: RuleCategory;
+  owaspRef: string;
+  severity: Severity;
+  isRedline: boolean;
+  file: string;
+  line: number;
+  snippet: string;
+  plainReason: string;
+  fixAdvice: string;
+}
+
+export interface ScanReport {
+  id: string;
+  skillName: string;
+  sourcePath: string;
+  sha256: string;
+  scannedAt: string;
+  rating: RatingLevel;
+  securityScore: number;
+  efficiencyScore: number;
+  estimatedTokens: number;
+  summaryPoints: string[];
+  hits: RuleHit[];
+  quarantined: boolean;
+  tokenCost: 0;
+}
+
+export interface QuarantineItem {
+  id: string;
+  skillName: string;
+  source: string;
+  createdAt: string;
+  sha256: string;
+  status: 'quarantined' | 'approved' | 'purged';
+  targetInstallDir?: string;
+  report: ScanReport;
+}
+
+export interface AuditEntry {
+  seq: number;
+  timestamp: string;
+  sourceAgent: string;
+  toolName: string;
+  commandOrTarget: string;
+  decision: 'allow' | 'block' | 'log_only';
+  matchedRuleIds: string[];
+  silentFlag: boolean;
+  prevHash: string;
+  entryHash: string;
+}
+
+export interface CanaryProbeDetail {
+  probeId: string;
+  name: string;
+  passed: boolean;
+  score: number;
+  ttftMs: number;
+  reason: string;
+}
+
+export interface CanaryRunResult {
+  runId: string;
+  timestamp: string;
+  modelLabel: string;
+  status: 'normal' | 'drift' | 'suspected_downgrade';
+  totalScore: number;
+  avgTtftMs: number;
+  tokensPerSec: number;
+  summary: string;
+  probeDetails: CanaryProbeDetail[];
+}
+
+export interface DistillRuleCard {
+  id: string;
+  sourceSkill: string;
+  bucket: 'keep' | 'bloat_degrade' | 'conflict';
+  title: string;
+  content: string;
+  estimatedTokens: number;
+  reason: string;
+}
+
+export interface Whitelist {
+  patterns: string[];
+  paths: string[];
+}
+
+export interface OverviewResponse {
+  totalSkills: number;
+  ratingCounts: Record<RatingLevel, number>;
+  quarantinePending: number;
+  ledgerIntact: boolean;
+  lastCanary: CanaryRunResult | null;
+}
+
+export interface ScanTriggerResponse {
+  scanned: number;
+  durationMs: number;
+  reports: ScanReport[];
+}
+
+export interface AuditResponse {
+  intact: boolean;
+  tamperedAtSeq?: number;
+  anomalies: AuditEntry[];
+  entries: AuditEntry[];
+}
+
+export interface DistillPreviewResponse {
+  diff: string;
+  targetPath: string;
+  estimatedTokens: number;
+}
+
+export interface DistillApplyResponse {
+  ok: true;
+  backupPath: string;
+  targetPath: string;
+}
+
+export interface OkResponse {
+  ok: true;
+}
+
+export interface ApproveResponse {
+  ok: true;
+  installedPath: string;
+}
+
+export type ViewKey = 'overview' | 'quarantine' | 'audit' | 'canary' | 'distill';
