@@ -1,0 +1,115 @@
+import { z } from 'zod';
+import type {
+  AuditEntry, CanaryRunResult, DistillRuleCard, QuarantineItem, RuleHit, ScanReport, Whitelist,
+} from './types.ts';
+
+const text = z.string().min(1);
+const count = z.int().nonnegative();
+const score = z.number().min(0).max(100);
+const digest = z.string().regex(/^[a-f0-9]{64}$/);
+const timestamp = z.iso.datetime({ offset: true });
+const rating = z.enum(['excellent', 'good', 'caution', 'danger']);
+
+export const ruleHitSchema = z.strictObject({
+  ruleId: text, severity: z.enum(['critical', 'high', 'medium', 'low']),
+  category: z.enum(['R1_MALWARE', 'R2_EXFIL', 'R3_EVASION', 'R4_INJECTION', 'R5_ESCALATION',
+    'R6_SCRIPT_AST', 'R7_BLOAT', 'R8_MD_EXFIL', 'R9_TOOL_SHADOW', 'R10_SUPPLY_SPLIT']),
+  owaspRef: text, isRedline: z.boolean(), file: text, line: z.int().positive(),
+  snippet: z.string().max(160), plainReason: text, fixAdvice: text,
+}) satisfies z.ZodType<RuleHit>;
+
+export const scanReportSchema = z.strictObject({
+  id: text, skillName: text, sourcePath: text, sha256: digest, scannedAt: timestamp, rating,
+  securityScore: score, efficiencyScore: score, estimatedTokens: count,
+  summaryPoints: z.array(text).max(3), hits: z.array(ruleHitSchema),
+  quarantined: z.boolean(), tokenCost: z.literal(0),
+}) satisfies z.ZodType<ScanReport>;
+
+export const quarantineItemSchema = z.strictObject({
+  id: text, skillName: text, source: text, createdAt: timestamp, sha256: digest,
+  status: z.enum(['quarantined', 'approved', 'purged']),
+  targetInstallDir: text.optional(), report: scanReportSchema,
+}) satisfies z.ZodType<QuarantineItem>;
+
+export const auditEntrySchema = z.strictObject({
+  seq: z.int().positive(), timestamp, sourceAgent: text, toolName: text,
+  commandOrTarget: z.string(), decision: z.enum(['allow', 'block', 'log_only']),
+  matchedRuleIds: z.array(text), silentFlag: z.boolean(), prevHash: digest, entryHash: digest,
+}) satisfies z.ZodType<AuditEntry>;
+
+export const whitelistSchema = z.strictObject({
+  patterns: z.array(text), paths: z.array(text),
+}) satisfies z.ZodType<Whitelist>;
+
+export const canarySchema = z.strictObject({
+  runId: text, timestamp, modelLabel: text, status: z.enum(['normal', 'drift', 'suspected_downgrade']),
+  totalScore: score, avgTtftMs: z.number().nonnegative(), tokensPerSec: z.number().nonnegative(),
+  summary: text, probeDetails: z.array(z.strictObject({
+    probeId: text, name: text, passed: z.boolean(), score: z.number(), ttftMs: z.number().nonnegative(),
+    reason: z.string(),
+  })),
+}) satisfies z.ZodType<CanaryRunResult>;
+
+export const distillCardSchema = z.strictObject({
+  id: text, sourceSkill: text, bucket: z.enum(['keep', 'bloat_degrade', 'conflict']),
+  title: text, content: z.string(), estimatedTokens: count, reason: text,
+}) satisfies z.ZodType<DistillRuleCard>;
+
+export const API_PATHS = {
+  overview: '/api/overview', skills: '/api/skills', scan: '/api/skills/scan',
+  quarantine: '/api/quarantine', fetch: '/api/quarantine/fetch',
+  approve: '/api/quarantine/:id/approve', purge: '/api/quarantine/:id/purge',
+  audit: '/api/audit', whitelist: '/api/whitelist',
+  canaryHistory: '/api/canary/history', canaryRun: '/api/canary/run',
+  analyze: '/api/distill/analyze', preview: '/api/distill/preview',
+  apply: '/api/distill/apply', rollback: '/api/distill/rollback',
+} as const;
+
+function route<const M extends 'GET' | 'POST', const P extends string, I extends z.ZodType, O extends z.ZodType>(
+  method: M, path: P, request: I, response: O,
+) {
+  return { method, path, request, response } as const;
+}
+
+const empty = z.strictObject({}).optional();
+const ok = z.strictObject({ ok: z.literal(true) });
+const cards = z.array(distillCardSchema);
+const selection = z.strictObject({ cards, targetPath: text });
+const events = z.array(auditEntrySchema);
+const reports = z.array(scanReportSchema);
+const paths = API_PATHS;
+
+// Requests include route parameters. The server must take :id from the URL.
+export const API_CONTRACT = {
+  overview: route('GET', paths.overview, empty, z.strictObject({
+    totalSkills: count, ratingCounts: z.record(rating, count), quarantinePending: count,
+    ledgerIntact: z.boolean(), lastCanary: canarySchema.nullable(),
+  })),
+  skills: route('GET', paths.skills, empty, reports),
+  scan: route('POST', paths.scan, empty, z.strictObject({
+    scanned: count, durationMs: z.number().nonnegative(), reports,
+  })),
+  quarantine: route('GET', paths.quarantine, empty, z.array(quarantineItemSchema)),
+  fetch: route('POST', paths.fetch, z.strictObject({ source: text }), quarantineItemSchema),
+  approve: route('POST', paths.approve, z.strictObject({
+    id: text, targetDir: text, force: z.boolean().optional(),
+  }), ok.extend({ installedPath: text })),
+  purge: route('POST', paths.purge, z.strictObject({ id: text }), ok),
+  audit: route('GET', paths.audit, empty, z.strictObject({
+    intact: z.boolean(), tamperedAtSeq: z.int().positive().optional(), anomalies: events, entries: events,
+  })),
+  whitelist: route('GET', paths.whitelist, empty, whitelistSchema),
+  updateWhitelist: route('POST', paths.whitelist, whitelistSchema.partial(), whitelistSchema),
+  canaryHistory: route('GET', paths.canaryHistory, empty, z.array(canarySchema)),
+  canaryRun: route('POST', paths.canaryRun, z.strictObject({ modelLabel: text.optional() }).optional(), canarySchema),
+  analyze: route('POST', paths.analyze, z.strictObject({ skillDir: text }), cards),
+  preview: route('POST', paths.preview, selection, z.strictObject({ diff: z.string(), targetPath: text, estimatedTokens: count })),
+  apply: route('POST', paths.apply, selection, ok.extend({ backupPath: text, targetPath: text })),
+  rollback: route('POST', paths.rollback, z.strictObject({ backupPath: text }), ok),
+} as const;
+
+export type ApiEndpoint = keyof typeof API_CONTRACT;
+export type ApiRequest<K extends ApiEndpoint> = z.input<(typeof API_CONTRACT)[K]['request']>;
+export type ApiResponse<K extends ApiEndpoint> = z.output<(typeof API_CONTRACT)[K]['response']>;
+export type ApiRequests = { [K in ApiEndpoint]: ApiRequest<K> };
+export type ApiResponses = { [K in ApiEndpoint]: ApiResponse<K> };

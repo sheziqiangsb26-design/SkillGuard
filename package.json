@@ -19,10 +19,12 @@
     "@modelcontextprotocol/sdk": "^1.26.0",
     "chokidar": "^5.0.0",
     "commander": "^14.0.0",
+    "yauzl": "^3.4.0",
     "zod": "^4.0.0"
   },
   "devDependencies": {
     "@types/node": "^22.13.0",
+    "@types/yauzl": "^3.4.0",
     "typescript": "~5.9.3"
   }
 }
