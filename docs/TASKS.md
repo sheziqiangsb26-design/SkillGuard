@@ -11,8 +11,8 @@
 | 阶段 | 主执行模型 | 监督验收 | 顶层审查/兜底 | 分支 / 目录边界 | 工单路径 | 状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :---: |
 | **M0：规范与契约底座** | `BRAIN-Neon` | 用户批准 | — | `main` (`docs/`, `AGENTS.md`) | — | **DONE** |
-| **M1：脚手架 + 16 组红队靶场** | `EXEC-Ultra` (`GPT-6.3 Ultra`) | `QA-Hydrogen` | 熔断才叫 `APEX-Carbon` | `main` (`package.json`, `src/core/`, `test/fixtures/`) | `docs/tickets/M1.md` | `TODO` |
-| **M2：R1–R10 扫描与防降智评级** | `EXEC-Ultra` (`GPT-6.3 Ultra`) | `QA-Hydrogen` | 熔断才叫 `APEX-Carbon` | `main` (`src/scanner/`) | `docs/tickets/M2.md` | `TODO` |
+| **M1：脚手架 + 16 组红队靶场** | `EXEC-Ultra` (`GPT-6.3 Ultra`) | `QA-Hydrogen` | 熔断才叫 `APEX-Carbon` | `main` (`package.json`, `src/core/`, `test/fixtures/`) | `docs/tickets/M1.md` | **DONE** |
+| **M2：R1–R10 扫描与防降智评级** | `EXEC-Ultra` (`GPT-6.3 Ultra`) | `QA-Hydrogen` | 熔断才叫 `APEX-Carbon` | `main` (`src/scanner/`) | `docs/tickets/M2.md` | `IN_PROGRESS` |
 | **M3：隔离区/哨兵/分级Hook/账本** | `EXEC-Ultra` (`GPT-6.3 Ultra`) | `QA-Hydrogen` | **`APEX-Carbon` 专项安全复核** | `main` (`src/quarantine/`, `src/runtime/`, `src/audit/`) | `docs/tickets/M3.md` | `TODO` |
 | **M4：MCP/金丝雀探针/瘦身/API/CLI** | `EXEC-Core` (`GPT-6.2`) | `QA-Hydrogen` | `BRAIN-Neon` 协调 | `main` (`src/mcp/`, `src/canary/`, `src/distill/`, `src/server/`, `src/cli.ts`, `skill/`) | `docs/tickets/M4.md` | `TODO` |
 | **M5：极简瑞士风本地 Web 看板** *(与 M4 并行)* | **`EXEC-Helium`** (`Gemini Helium`) | `QA-Hydrogen` | `BRAIN-Neon` 验收 | 子 Worktree `ui-dashboard` (**仅改 `web/`**) | `docs/tickets/M5.md` | `TODO` |
