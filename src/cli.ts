@@ -11,9 +11,9 @@ import { distillCardSchema } from './core/api-contract.ts';
 import { version } from './core/version.ts';
 import { analyzeSkill, analyzeSkills, distillSelection } from './distill/extractor.ts';
 import { applyDistill, previewDistill, rollbackDistill } from './distill/writer.ts';
-import { approve, fetchToQuarantine, listQuarantineItems, purge } from './quarantine/manager.ts';
+import { approve, fetchToQuarantine, getQuarantinePayloadForDistill, listQuarantineItems, purge } from './quarantine/manager.ts';
 import { guardCommand } from './runtime/hook-guard.ts';
-import { startWatchDaemon } from './runtime/watcher.ts';
+import { pruneMissingTrustEntries, startWatchDaemon } from './runtime/watcher.ts';
 import { installHook, rollbackHook, uninstallHook } from './runtime/hook-installer.ts';
 import { dashboardUrl, openDashboardBrowser } from './runtime/dashboard.ts';
 import { runSetup, setupTargets, type SetupOptions } from './runtime/setup.ts';
@@ -42,10 +42,12 @@ function milliseconds(value: string) {
   return number;
 }
 
-function distillInput(args: string[], { cards: cardsFile, target: requested }: { cards?: string; target?: string }) {
-  const dirs = [...args];
-  const last = dirs.at(-1)!;
-  const positionalTarget = dirs.length > 1 && /(?:\.(?:md|markdown|mdx|txt|adoc|rst)$|(?:^|[\\/])README$)/i.test(last) &&
+function distillInput(args: string[], { cards: cardsFile, target: requested, quarantineId }: { cards?: string; target?: string; quarantineId?: string }) {
+  const dirs = quarantineId ? [getQuarantinePayloadForDistill(quarantineId).payloadPath] : [...args];
+  if (!dirs.length && !cardsFile) throw new Error('请指定至少一个 Skill 目录或 --quarantine-id。');
+  const last = dirs.at(-1);
+  const positionalTarget = !quarantineId && dirs.length > 1 && last !== undefined &&
+    /(?:\.(?:md|markdown|mdx|txt|adoc|rst)$|(?:^|[\\/])README$)/i.test(last) &&
     !existsSync(join(last, 'SKILL.md'));
   const target = requested ?? (positionalTarget ? dirs.pop()! : './AGENTS.md');
   const cards = cardsFile ? z.array(distillCardSchema).parse(JSON.parse(readFileSync(cardsFile, 'utf8'))) :
@@ -101,7 +103,13 @@ export function createCli() {
     .action((id, targetDir, options) => print(approve(id, targetDir, { force: options.force })));
   quarantine.command('purge <id>').description('删除指定隔离项').action(id => print(purge(id)));
 
-  cli.command('audit').description('核验本地审计账本并查看异常').action(() => print(watchdog()));
+  cli.command('audit').description('核验本地审计账本并查看异常')
+    .option('--prune-missing', '核销磁盘上已不存在的旧信任基线')
+    .action(options => {
+      if (!options.pruneMissing) return print(watchdog());
+      const pruned = pruneMissingTrustEntries();
+      print({ ...watchdog(), pruned: pruned.pruned });
+    });
   cli.command('canary').description('手动运行八题推理与六题行为指纹')
     .option('--profile <name...>', '依次测试一个或多个模型配置')
     .option('--model <model>', '模型名称')
@@ -116,18 +124,27 @@ export function createCli() {
     });
 
   const distill = cli.command('distill').description('分析、预览、写入或回滚规则');
-  distill.command('analyze <skill-dirs...>').description('分析一个或多个 Skill 的规则卡片')
-    .action((dirs: string[]) => print(dirs.length === 1 ? analyzeSkill(dirs[0]) : analyzeSkills(dirs)));
-  distill.command('preview <skill-dirs...>').description('输出 Unified Diff 预览')
+  distill.command('analyze [skill-dirs...]').description('分析一个或多个 Skill 的规则卡片')
+    .option('--quarantine-id <id>', '从隔离区指定非危险项进行分析')
+    .action((dirs: string[], options: { quarantineId?: string }) => {
+      if (options.quarantineId) {
+        return print(analyzeSkill(getQuarantinePayloadForDistill(options.quarantineId).payloadPath));
+      }
+      if (!dirs.length) throw new Error('请指定至少一个 Skill 目录或 --quarantine-id。');
+      return print(dirs.length === 1 ? analyzeSkill(dirs[0]) : analyzeSkills(dirs));
+    });
+  distill.command('preview [skill-dirs...]').description('输出 Unified Diff 预览')
     .option('--target <path>', '目标文档，默认为当前目录的 AGENTS.md')
     .option('--cards <file>', '已选规则卡片的 JSON 文件')
+    .option('--quarantine-id <id>', '从隔离区指定非危险项进行免装蒸馏预览')
     .action((dirs: string[], options) => {
       const { cards, target } = distillInput(dirs, options);
       process.stdout.write(previewDistill(cards, target).diff);
     });
-  distill.command('apply <skill-dirs...>').description('备份后应用规则')
+  distill.command('apply [skill-dirs...]').description('备份后应用规则')
     .option('--target <path>', '目标文档，默认为当前目录的 AGENTS.md')
     .option('--cards <file>', '已选规则卡片的 JSON 文件')
+    .option('--quarantine-id <id>', '从隔离区指定非危险项进行免装蒸馏写入')
     .action((dirs: string[], options) => {
       const { cards, target } = distillInput(dirs, options);
       print(applyDistill(cards, target));
@@ -163,7 +180,7 @@ export function createCli() {
     });
   cli.command('ui').description('启动本机看板和 REST API')
     .option('--port <port>', '监听端口', portNumber, API_PORT)
-    .option('--open', '尝试用默认浏览器打开')
+    .option('--open', '打开 940×700 独立看板小窗')
     .option('--idle-timeout <ms>', '空闲多久后退出（毫秒）', milliseconds)
     .action(async options => {
       const server = await startApiServer({ port: options.port, idleTimeoutMs: options.idleTimeout });

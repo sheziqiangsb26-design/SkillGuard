@@ -52,6 +52,10 @@ function persist(entries: TrustEntry[]) {
   atomicWrite(getPaths().trustRegistry, JSON.stringify(registrySchema.parse(entries)));
 }
 
+export function persistTrustRegistryUnlocked(entries: TrustEntry[]) {
+  persist(entries);
+}
+
 export function writeTrustRegistry(entries: TrustEntry[], options: { refreshOnly?: boolean } = {}) {
   locked(getPaths().trustRegistry, () => {
     if (!options.refreshOnly) return persist(entries);
@@ -170,6 +174,22 @@ export function approve(id: string, targetDir: string, options: { force?: boolea
       throw error;
     }
   });
+}
+
+export class QuarantineDistillRefusal extends Error {}
+
+// Resolve a non-danger quarantine item's payload for direct rule distillation without installing.
+export function getQuarantinePayloadForDistill(id: string) {
+  const item = getQuarantineItem(id);
+  const payloadPath = checkedPath(join(itemDir(id), 'payload'));
+  const report = scan(payloadPath);
+  if (report.sha256 !== item.sha256 || report.skillName !== item.skillName) {
+    throw new QuarantineDistillRefusal('隔离区载荷已发生变化，已拒绝蒸馏。');
+  }
+  if ([report, item.report].some(r => r.rating === 'danger' || r.hits.some(hit => hit.isRedline))) {
+    throw new QuarantineDistillRefusal('危险或命中红线的隔离项严禁直通蒸馏。');
+  }
+  return { item, payloadPath, report };
 }
 
 export function purge(id: string) {

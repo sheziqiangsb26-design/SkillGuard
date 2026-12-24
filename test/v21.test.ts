@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import childProcess, { spawnSync, type SpawnOptions } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { fingerprintPrompts } from '../src/canary/fingerprint.ts';
 import { canaryProbes } from '../src/canary/probes.ts';
 import { loadCanaryHistory, runCanary } from '../src/canary/runner.ts';
@@ -20,13 +23,13 @@ import { version } from '../src/core/version.ts';
 import { analyzeSkills, distillSections } from '../src/distill/extractor.ts';
 import { applyDistill, applyManagedDistillFromSkills, rollbackDistill } from '../src/distill/writer.ts';
 import { createSkillGuardMcpServer, handleToolCall } from '../src/mcp/server.ts';
-import { openDashboard } from '../src/runtime/dashboard.ts';
+import { createDashboardOpener, openDashboardBrowser, resolveAppBrowserCommand } from '../src/runtime/dashboard.ts';
 import { runSetup } from '../src/runtime/setup.ts';
 import { estimateTokens } from '../src/scanner/bloat.ts';
 import { scanRuleText, scanSkillDir } from '../src/scanner/index.ts';
 import { scanMcpConfigs } from '../src/scanner/mcp-config.ts';
 import { toSarif } from '../src/scanner/sarif.ts';
-import { API_HOST, API_PORT, startApiServer } from '../src/server/api.ts';
+import { API_HOST, startApiServer } from '../src/server/api.ts';
 
 const repo = dirname(import.meta.dirname);
 const reasoning = ['K3890/5', '{"accepted":["B82","C71"],"rejected":3}', '0', 'A', 'C71', '风茶、雪风、清风',
@@ -392,6 +395,124 @@ test('MCP advertises destructive distillation and returns bounded issue-first su
   assert.match(String((invalid.structuredContent as { summaryText?: string })?.summaryText), /\n快捷/);
 });
 
+test('MCP stdio lists the widget resource and links it to the viewer tools', async t => {
+  sandbox(t);
+  const uri = 'ui://skillguard/panel.html';
+  const mimeType = 'text/html;profile=mcp-app';
+  const extensions = { 'io.modelcontextprotocol/ui': { mimeTypes: [mimeType] } };
+  const client = new Client({ name: 'mcp-app-test', version: '1.0.0' }, { capabilities: { extensions } });
+  const transport = new StdioClientTransport({
+    command: process.execPath, args: ['--experimental-strip-types', join(repo, 'src', 'mcp', 'server.ts')],
+    env: { SKILLGUARD_HOME: getPaths().home },
+  });
+  t.after(() => client.close());
+  await client.connect(transport);
+  assert.deepEqual(client.getServerCapabilities()?.extensions, extensions);
+  const { resources } = await client.listResources();
+  assert.equal(resources.find(resource => resource.uri === uri)?.mimeType, mimeType);
+  const { contents: [widget] } = await client.readResource({ uri });
+  assert.equal(widget.uri, uri);
+  assert.equal(widget.mimeType, mimeType);
+  assert.ok('text' in widget);
+  const html = widget.text;
+  assert.match(html, /textContent/);
+  assert.match(html, /script-src 'sha256-/);
+  assert.match(html, /ui\/initialize/);
+  assert.match(html, /ui\/notifications\/tool-result/);
+  assert.doesNotMatch(html, /<(?:script|link|img|iframe)\b[^>]*\b(?:src|href)\s*=|\binnerHTML\b|\bonclick\s*=/i);
+
+  const { tools } = await client.listTools();
+  for (const name of ['audit_local_skills', 'check_quarantine', 'audit_background_actions', 'open_dashboard',
+    'preview_rule_distill', 'run_model_canary', 'submit_session_canary']) {
+    assert.deepEqual(tools.find(tool => tool.name === name)?._meta, {
+      ui: { resourceUri: uri }, 'ui/resourceUri': uri, 'openai/outputTemplate': uri,
+    }, name);
+  }
+  assert.equal(tools.find(tool => tool.name === 'apply_rule_distill')?._meta, undefined);
+});
+
+test('dashboard browser resolver selects installed Chromium apps with separate profiles', t => {
+  sandbox(t);
+  const url = 'http://127.0.0.1:4319/#skills';
+  function resolve(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, ...installed: string[]) {
+    return resolveAppBrowserCommand(url, { platform, env, isExecutable: file => installed.includes(file) });
+  }
+  const appWindow = (exe: string) => [
+    exe, '--app=' + url, '--window-size=940,700', '--new-window',
+    '--user-data-dir=' + join(getPaths().home, 'app-window-profile'),
+  ];
+  const windows = {
+    ProgramFiles: win32.join('Z:/fixture', 'Program Files'),
+    'ProgramFiles(x86)': win32.join('Z:/fixture', 'Program Files (x86)'),
+    LOCALAPPDATA: win32.join('Z:/fixture', 'Local App Data'),
+  };
+  const edge = win32.join(windows['ProgramFiles(x86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe');
+  const chrome = win32.join(windows.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe');
+  assert.deepEqual(resolve('win32', windows, chrome, edge), appWindow(edge));
+  assert.deepEqual(resolve('win32', windows, chrome), appWindow(chrome));
+  assert.deepEqual(resolve('win32', windows), ['rundll32.exe', 'url.dll,FileProtocolHandler', url]);
+
+  const macChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+  const macEdge = '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge';
+  assert.deepEqual(resolve('darwin', {}, macEdge, macChrome), appWindow(macChrome));
+  assert.deepEqual(resolve('darwin', {}, macEdge), appWindow(macEdge));
+  assert.deepEqual(resolve('darwin', {}), ['open', url]);
+
+  const linux = { WAYLAND_DISPLAY: 'wayland-0', PATH: 'relative:/opt/browser/bin:/usr/bin' };
+  const linuxEdge = '/usr/bin/microsoft-edge';
+  const linuxChrome = '/opt/browser/bin/google-chrome';
+  const chromium = '/usr/bin/chromium';
+  assert.deepEqual(resolve('linux', linux, linuxChrome, linuxEdge), appWindow(linuxEdge));
+  assert.deepEqual(resolve('linux', linux, linuxChrome, chromium), appWindow(linuxChrome));
+  assert.deepEqual(resolve('linux', { ...linux, WAYLAND_DISPLAY: '', DISPLAY: ':0' }, chromium), appWindow(chromium));
+  assert.deepEqual(resolve('linux', linux, 'relative/microsoft-edge'), ['xdg-open', url]);
+  assert.equal(resolve('linux', { PATH: linux.PATH }, linuxEdge), undefined);
+  assert.equal(existsSync(getPaths().home), false);
+});
+
+test('dashboard browser resolver rejects URLs outside the loopback allowlist before probing', () => {
+  for (const url of [
+    'https://127.0.0.1:4319/#skills', 'http://localhost:4319/#skills', 'http://127.0.0.1:0/#skills',
+    'http://127.0.0.1:04319/#skills', 'http://127.0.0.1:65536/#skills', 'http://127.0.0.1:4319/#other',
+    'http://127.0.0.1:4319/?show=1#skills', 'http://127.0.0.1:4319/#skills\n',
+  ]) {
+    assert.equal(resolveAppBrowserCommand(url, { isExecutable: () => assert.fail('Probed for a rejected URL') }), undefined);
+  }
+});
+
+test('Windows dashboard launch uses the Chromium app launcher to keep the cold-start window visible', t => {
+  const env = { ProgramFiles: 'Z:/fixture/Program Files' };
+  const folder = win32.join(env.ProgramFiles, 'Microsoft', 'Edge', 'Application');
+  const edge = win32.join(folder, 'msedge.exe');
+  const proxy = win32.join(folder, 'msedge_proxy.exe');
+  const url = 'http://127.0.0.1:4319/#skills';
+  const child = new childProcess.ChildProcess();
+  const unref = t.mock.method(child, 'unref', () => {});
+  const spawn = t.mock.method(childProcess, 'spawn', (_command: string, _args: string[], _options: SpawnOptions) => child);
+  syncBuiltinESMExports();
+  try {
+    for (const hasProxy of [true, false]) {
+      openDashboardBrowser(url, { platform: 'win32', env, isExecutable: file => file === edge || (hasProxy && file === proxy) });
+      const [exe, args, options] = spawn.mock.calls.at(-1)!.arguments;
+      assert.equal(exe, hasProxy ? proxy : edge);
+      assert.equal(args[0], '--app=' + url);
+      assert.deepEqual(options, { detached: true, stdio: 'ignore', windowsHide: hasProxy });
+    }
+    assert.equal(unref.mock.callCount(), 2);
+  } finally {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test('companion skill documents local and link modes within the excellent budget', () => {
+  const folder = join(repo, 'skill');
+  assert.match(readFileSync(join(folder, 'SKILL.md'), 'utf8'), /mode: "link"/);
+  const report = scanSkillDir(folder);
+  assert.equal(report.rating, 'excellent');
+  assert.ok(report.estimatedTokens < 450);
+});
+
 function origin(server: Server) {
   return `http://${API_HOST}:${(server.address() as AddressInfo).port}`;
 }
@@ -421,38 +542,60 @@ test('REST health identifies the process, analyze accepts both forms, and idle t
   assert.equal(server.listening, false);
 });
 
-test('dashboard skips a foreign health claim, reuses SkillGuard and starts a detached server', { timeout: 12000 }, async t => {
+test('MCP dashboard link mode reuses or starts a detached server without launching a browser', { timeout: 12000 }, async t => {
   sandbox(t);
   const foreign = createServer((_request, response) => {
     response.writeHead(200, { 'Content-Type': 'application/json' });
     response.end('{"app":"skillguard"}');
   });
-  try {
-    await new Promise<void>((resolve, reject) => { foreign.once('error', reject); foreign.listen(API_PORT, API_HOST, resolve); });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') { t.skip('The default dashboard port is already in use'); return; }
-    throw error;
-  }
+  await new Promise<void>((resolve, reject) => { foreign.once('error', reject); foreign.listen(0, API_HOST, resolve); });
   t.after(() => foreign.close());
-  const next = API_PORT + 1;
-  let existing: Server;
-  try { existing = await startApiServer({ port: next }); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'EADDRINUSE') { t.skip('The adjacent dashboard port is already in use'); return; }
-    throw error;
-  }
+  const existing = await startApiServer({ port: 0 });
   t.after(() => existing.close());
-  const result = await handleToolCall('open_dashboard', { view: 'distill', openBrowser: false });
-  assert.deepEqual(result.structuredContent?.result, { url: `${origin(existing)}/#distill`, port: next });
-  assert.match(String(result.structuredContent?.summaryText), /#distill/);
-  await new Promise<void>(resolve => existing.close(() => resolve()));
-  const spawned = await openDashboard('canary', false);
-  assert.ok(spawned.port > API_PORT);
-  const health = API_CONTRACT.health.response.parse(await (await fetch(new URL('/api/health', spawned.url))).json());
-  if (spawned.port === next && health.pid !== process.pid) t.after(() => process.kill(health.pid));
-  assert.equal(spawned.port, next);
-  assert.notEqual(health.pid, process.pid);
-  assert.equal((await openDashboard('audit', false)).port, spawned.port);
+  const next = (existing.address() as AddressInfo).port;
+  const openDashboard = createDashboardOpener([(foreign.address() as AddressInfo).port, next]);
+  const server = createSkillGuardMcpServer({ dashboard: openDashboard });
+  const client = new Client({ name: 'dashboard-test', version: '1.0.0' });
+  const [serverSide, clientSide] = InMemoryTransport.createLinkedPair();
+  t.after(async () => { await client.close(); await server.close(); });
+  await server.connect(serverSide);
+  await client.connect(clientSide);
+  async function requestDashboard(args: Record<string, unknown>) {
+    const reply = CallToolResultSchema.parse(await client.callTool({ name: 'open_dashboard', arguments: args }));
+    assert.notEqual(reply.isError, true, JSON.stringify(reply.content));
+    return reply.structuredContent;
+  }
+
+  const spawn = childProcess.spawn;
+  const launches = t.mock.method(childProcess, 'spawn', (command: string, args: string[], options: SpawnOptions) => {
+    assert.equal(command, process.execPath, 'Unexpected browser launch');
+    return spawn(command, args, options);
+  });
+  syncBuiltinESMExports();
+  try {
+    const result = await requestDashboard({ view: 'distill', mode: 'link' });
+    assert.deepEqual(result?.result, { url: `${origin(existing)}/#distill`, port: next });
+    const summary = String(result?.summaryText);
+    assert.match(summary, /#distill/);
+    assert.equal(summary.split('\n').length, 3);
+    const legacy = await requestDashboard({ view: 'distill', openBrowser: false });
+    assert.deepEqual(legacy?.result, result?.result);
+    assert.equal(launches.mock.callCount(), 0);
+
+    await new Promise<void>(resolve => existing.close(() => resolve()));
+    const started = await requestDashboard({ view: 'canary', mode: 'link' });
+    const url = `http://${API_HOST}:${next}/#canary`;
+    assert.deepEqual(started?.result, { url, port: next });
+    const health = API_CONTRACT.health.response.parse(await (await fetch(new URL('/api/health', url))).json());
+    if (health.pid !== process.pid) t.after(() => process.kill(health.pid));
+    assert.notEqual(health.pid, process.pid);
+    assert.equal((await openDashboard('audit', false)).port, next);
+    assert.equal(launches.mock.callCount(), 1);
+    assert.deepEqual(launches.mock.calls[0].arguments[2], { detached: true, stdio: 'ignore', windowsHide: true });
+  } finally {
+    launches.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 test('setup preserves Codex TOML bytes, handles tail block idempotently and stops on a name collision', t => {

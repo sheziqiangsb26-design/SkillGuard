@@ -1,0 +1,11 @@
+{
+  "id": "/",
+  "name": "SkillGuard",
+  "short_name": "SkillGuard",
+  "start_url": "/#skills",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F5F5F7",
+  "theme_color": "#F5F5F7",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

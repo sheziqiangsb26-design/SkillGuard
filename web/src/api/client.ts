@@ -78,7 +78,7 @@ const mockState: MockState = {
   backups: {},
 };
 
-const STORAGE_KEY = 'skillguard_v2_api_mode';
+const STORAGE_KEY = 'skillguard_api_mode';
 
 let currentMode: ApiMode = (() => {
   try {

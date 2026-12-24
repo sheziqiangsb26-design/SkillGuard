@@ -12,7 +12,7 @@ import type { QuarantineItem, ScanReport } from '../core/types.ts';
 import { version } from '../core/version.ts';
 import { analyzeSkill, analyzeSkills } from '../distill/extractor.ts';
 import { applyDistill, previewDistill, rollbackDistill } from '../distill/writer.ts';
-import { approve, fetchToQuarantine, listQuarantineItems, purge } from '../quarantine/manager.ts';
+import { approve, fetchToQuarantine, getQuarantinePayloadForDistill, listQuarantineItems, purge } from '../quarantine/manager.ts';
 import { inventoryPaths, scanAllInstalledSkills, type ScanOptions } from '../scanner/index.ts';
 import { getWatcherStatus } from '../runtime/watcher.ts';
 
@@ -23,7 +23,8 @@ const defaultWebDir = fileURLToPath(new URL('../../web/dist/', import.meta.url))
 const types = new Map([
   ['.html', 'text/html; charset=utf-8'], ['.js', 'text/javascript; charset=utf-8'],
   ['.mjs', 'text/javascript; charset=utf-8'], ['.css', 'text/css; charset=utf-8'],
-  ['.json', 'application/json; charset=utf-8'], ['.svg', 'image/svg+xml'],
+  ['.json', 'application/json; charset=utf-8'], ['.webmanifest', 'application/manifest+json; charset=utf-8'],
+  ['.svg', 'image/svg+xml'],
   ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'],
   ['.webp', 'image/webp'], ['.woff2', 'font/woff2'], ['.ico', 'image/x-icon'],
 ]);
@@ -108,7 +109,8 @@ function makeHandlers(options: ApiOptions): Handlers {
     updateCanaryProfiles: profiles => saveConfig({ ...loadConfig(), canaryProfiles: profiles }).canaryProfiles!,
     canaryRun: input => runCanary({ ...options.canary, ...input }),
     health: () => ({ app: 'skillguard', version, pid: process.pid }),
-    analyze: input => 'skillDir' in input ? analyzeSkill(input.skillDir, options.scan) : analyzeSkills(input.skillDirs, options.scan),
+    analyze: input => 'quarantineId' in input ? analyzeSkill(getQuarantinePayloadForDistill(input.quarantineId).payloadPath, options.scan) :
+      'skillDir' in input ? analyzeSkill(input.skillDir, options.scan) : analyzeSkills(input.skillDirs, options.scan),
     preview: input => previewDistill(input.cards, input.targetPath),
     apply: input => applyDistill(input.cards, input.targetPath),
     rollback: input => rollbackDistill(input.backupPath),

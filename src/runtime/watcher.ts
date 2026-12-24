@@ -8,7 +8,7 @@ import { watchAlertSchema } from '../core/api-contract.ts';
 import { loadConfig } from '../core/config.ts';
 import { builtinClassifier, discoverSkillDirs, getPaths, pathKey, realDirectory } from '../core/paths.ts';
 import { atomicWrite, checkedPath, locked, readOptional } from '../core/storage.ts';
-import { readTrustRegistry, trustSnapshot, writeTrustRegistry, type TrustEntry } from '../quarantine/manager.ts';
+import { persistTrustRegistryUnlocked, readTrustRegistry, trustSnapshot, writeTrustRegistry, type TrustEntry } from '../quarantine/manager.ts';
 
 export type WatchAlert = z.infer<typeof watchAlertSchema>;
 interface WatchOptions {
@@ -110,6 +110,39 @@ function verify(records: TrustEntry[], options: WatchOptions, quick = false) {
 
 export function checkTrustRegistry(options: WatchOptions = {}) {
   return locked(getPaths().trustRegistry, () => remember(verify(readTrustRegistry(), options).alerts));
+}
+
+export function pruneMissingTrustEntries() {
+  return locked(getPaths().trustRegistry, () => {
+    const records = readTrustRegistry();
+    const kept: TrustEntry[] = [];
+    const removed: TrustEntry[] = [];
+    for (const record of records) {
+      let missing = false;
+      try {
+        missing = lstatSync(record.installedPath, { throwIfNoEntry: false }) === undefined;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') missing = true;
+      }
+      if (missing) removed.push(record);
+      else kept.push(record);
+    }
+    if (removed.length > 0) {
+      persistTrustRegistryUnlocked(kept);
+      appendAudit({
+        sourceAgent: 'skillguard',
+        toolName: 'prune_trust',
+        commandOrTarget: `trust-registry:${removed.length}`,
+        decision: 'allow',
+        matchedRuleIds: ['PRUNE_MISSING'],
+        silentFlag: false,
+      });
+    }
+    return {
+      pruned: removed.map(entry => ({ id: entry.id, installedPath: entry.installedPath, approvedAt: entry.approvedAt })),
+      remaining: kept.length,
+    };
+  });
 }
 
 export function quickCheckTrustMtime(options: WatchOptions = {}) {

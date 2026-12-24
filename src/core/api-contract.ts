@@ -130,7 +130,11 @@ export const API_CONTRACT = {
     modelLabel: canaryLabel.optional(), profile: canaryLabel.optional(),
   }).optional(), canarySchema),
   analyze: route('POST', paths.analyze,
-    z.union([z.strictObject({ skillDir: text }), z.strictObject({ skillDirs: skillDirsSchema })]),
+    z.union([
+      z.strictObject({ skillDir: text }),
+      z.strictObject({ skillDirs: skillDirsSchema }),
+      z.strictObject({ quarantineId: text }),
+    ]),
     z.union([cards, distillAnalysisSchema])),
   health: route('GET', paths.health, empty, z.strictObject({ app: z.literal('skillguard'),
     version: z.string().regex(/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/), pid: z.int().positive() })),
