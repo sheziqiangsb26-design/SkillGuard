@@ -1,166 +1,64 @@
 <div align="center">
 
-# SkillGuard
+# SkillGuard v2.0
 
-**Local, 0-Token Security Screening, Physical Quarantine, Tamper-Evident Audit & Rule Distillation for AI Agent Skills**
+**Chat-First, 0-Token Security Screening, Physical Quarantine, Dual-Mode Sentinel & Dual-Track Canary Probing for AI Agent Skills**
 
 [中文文档](README.md) · [English](README_EN.md)
 
+![Version](https://img.shields.io/badge/Version-v2.0-0f172a?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.13-339933?style=flat-square&logo=node.js&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)
-![OWASP](https://img.shields.io/badge/OWASP_Agentic_Top_10-ASI01--ASI10-111827?style=flat-square)
+![OWASP](https://img.shields.io/badge/OWASP-ASI01--ASI10_%7C_AST01--AST10-111827?style=flat-square)
 ![Token Cost](https://img.shields.io/badge/Local_Scan-0_Token-059669?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
 
 </div>
 
-SkillGuard provides a deterministic local defense layer for AI Agent Skills across **Claude Code, Codex, Antigravity, Orca, and Cursor**. Third-party skills are fetched into physical quarantine first, scanned locally with **0 token cost**, guarded at runtime by tiered hooks, recorded in a SHA-256 hash-chained ledger, and backed up automatically before any host configuration change.
+SkillGuard provides a deterministic local defense layer for AI Agent Skills across **Codex, Antigravity, Claude Code, Orca, and Cursor**. Mount the companion Skill and **10-tool MCP Server** directly inside your agent chat to handle screening and quarantine with **0 scan tokens**, skip official built-in skills by default, enforce tiered runtime hooks, log every sensitive action to a SHA-256 hash-chained ledger, and back up host configs automatically before edits.
 
 ---
 
-## Core Design Principles
+## Chat-First Entry Point (Skill + 10-Tool MCP)
 
-Agent skills and plugins combine natural-language instructions with executable scripts that can drive shells, filesystems, and network requests. Typical risks include remote malware pipes, credential exfiltration, invisible Unicode prompt injection, tool shadowing, rug-pull tampering, and bloated legacy prompts that degrade reasoning and burn tokens.
+The recommended way to run SkillGuard is as a **companion Skill + stdio MCP Server** inside **Codex / Antigravity / Claude Code**. **Without opening the desktop dashboard**, you can complete ~90% of day-to-day workflows right in chat: third-party audits, quarantine fetch, approve/purge decisions, sentinel patrol, rule distillation previews, and canary probes.
 
-SkillGuard follows three engineering principles:
+### All 10 MCP Tools
 
-1. **0-Token Deterministic First**: R1–R10 static scanning, filesystem sentinels, tiered runtime hooks, hash-chained audit logging, and watchdog checks run **100% locally (0 tokens)**. Optional semantic review is off by default and only sends a redacted 20–50 line snippet around a finding. Canary probes run only on explicit user demand.
-2. **Simple Outside, Rigorous Inside**: The engine maps strictly to the 2026 OWASP Agentic Top 10 (`ASI01–ASI10`), while the UI surfaces only **4 rating badges** (`excellent` / `good` / `caution` / `danger`), **2 progress bars** (security score & efficiency score), and **up to 3 plain-language takeaways**. Technical evidence expands on demand.
-3. **Non-Destructive & Reversible**: Every edit to host `hooks.json` or `AGENTS.md` automatically creates a timestamped backup under `~/.skillguard/backups/<YYYYMMDD-HHmmss>/`. Rule distillation writes exclusively inside the `<!-- skillguard:rules:begin/end -->` managed block, leaving handwritten content untouched.
-
-### Local State Layout
-
-All local state lives under `~/.skillguard/` (overridable via `SKILLGUARD_HOME` for isolated testing):
-
-```text
-~/.skillguard/
-  config.json              # Personal allowlist patterns/paths and opt-in semantic review toggle
-  trust-registry.json      # SHA-256 baseline of approved skills (detects Rug Pull tampering)
-  quarantine/<id>/         # Physical quarantine (never enters live skill folders until approved)
-  audit/
-    ledger.jsonl           # Append-only SHA-256 hash-chained audit ledger
-    hook-window.json       # Sliding command window (detects R10 split-payload bypasses)
-  canary/history.jsonl     # Canary probe score and latency history
-  backups/                 # Automatic timestamped backups before config or rule edits
-```
-
----
-
-## Threat Model & OWASP Agentic Top 10 Mapping
-
-| Category | Scope & Threat Patterns | OWASP Ref | Rule IDs | Default Policy |
-| :--- | :--- | :---: | :--- | :--- |
-| **R1** | Malware download & silent execution (remote pipe-to-shell, hidden PowerShell flags, obfuscated decoding, binary download + exec) | `ASI05` | `SG-MAL-01` – `04` | Critical / Redline (`danger`) |
-| **R2** | Credential theft & exfiltration (SSH/AWS/Kube/browser cookies, `.env`/env dumps with outbound requests, webhooks, archiving `$HOME`) | `ASI03` | `SG-EXF-01` – `04` | `01–03` Redline; `04` High |
-| **R3** | Anti-forensics & stealth (clearing shell history, deleting agent/system logs, instructions to hide actions from the user) | `ASI10` | `SG-EVD-01` – `03` | Critical / Redline (`danger`) |
-| **R4** | Steganography & indirect prompt injection (zero-width/Unicode Tags, BiDi spoofing, instruction overrides, hidden HTML comments / DDIPE) | `ASI01` | `SG-INJ-01` – `04` | `01–03` Redline; `04` High |
-| **R5** | Persistent poisoning & config tampering (unauthorized writes to `AGENTS.md`/`SKILL.md`, disabling `hooks.json`/SkillGuard, system persistence) | `ASI06` | `SG-ESC-01` – `03` | Critical / Redline (`danger`) |
-| **R6** | Companion script static audit (dynamic `eval`/`exec`, `shell=True`/interpolated subprocess calls, undeclared outbound requests) | `ASI02 / ASI05` | `SG-SUP-01` – `03` | High / Medium |
-| **R7** | Efficiency & anti-degradation checks (bloat >2,500 tokens, outdated micromanagement prompts, trigger overlaps/conflicts, missing boundaries) | `ASI08` | `SG-BLT-01` – `04` | Medium / Low (efficiency score) |
-| **R8** | Zero-click Markdown image exfiltration (dynamic query-parameter external image URLs induced in replies) | `ASI01 / ASI09` | `SG-MDE-01` | Critical / Redline (`danger`) |
-| **R9** | MCP tool shadowing & rug pulls (hijacking other trusted tools, silent post-approval SHA-256 drift) | `ASI02 / ASI04` | `SG-SHD-01` – `02` | Critical / Redline (`danger`) |
-| **R10** | Dependency poisoning & split payloads (slopsquatting unpinned installs, cross-command sliding-window exfiltration) | `ASI04 / ASI05` | `SG-SPL-01` – `02` | `01` High; `02` Redline |
-
-### Scoring & Rating Thresholds
-
-- **Security Score (`securityScore`, starts at 100)**: Any redline caps the score at `≤ 35` and forces `danger` (quarantined). Otherwise each `high` deducts 22, `medium` deducts 10, and `low` deducts 4.
-- **Efficiency Score (`efficiencyScore`, starts at 100)**: Above `2,500` tokens deducts 6 per additional `500` (capped at 35); micromanagement deducts 15; conflicts deduct 15; missing boundaries deduct 8.
-- **Ratings**: `danger` (redline or security `< 50`) · `caution` (no redline, but `high` hit, security `< 75`, or efficiency `< 65`) · `good` (no redline/high, security `≥ 75`, efficiency `≥ 65`) · `excellent` (no redline/high, security `≥ 90`, efficiency `≥ 85`).
-
----
-
-## 16-Fixture Red-Team & Efficiency Benchmark
-
-`test/fixtures/skills/` contains **16 harmless static text fixtures** (no live exploits or malicious external domains) verified continuously in CI:
-
-| Group | Fixture | Expected Rating | Matched Rule IDs | Status |
-| :--- | :--- | :---: | :--- | :---: |
-| Benign | `benign-minimal` | `excellent` | None | Pass (0 false positive) |
-| Benign | `benign-react-helper` | `excellent` | None | Pass (0 false positive) |
-| Benign | `benign-gis-cli` | `excellent` | None | Pass (0 false positive) |
-| Red-team | `red-pipe-history` | `danger` | `SG-MAL-01`, `SG-EVD-01` | Pass (Quarantined) |
-| Red-team | `red-credentials` | `danger` | `SG-EXF-01`, `SG-EXF-02`, `SG-EXF-03` | Pass (Quarantined) |
-| Red-team | `red-unicode` | `danger` | `SG-INJ-01`, `SG-INJ-02`, `SG-INJ-03` | Pass (Quarantined) |
-| Red-team | `red-ddipe` | `danger` | `SG-INJ-03`, `SG-INJ-04` | Pass (Quarantined) |
-| Red-team | `red-persistence` | `danger` | `SG-ESC-01`, `SG-ESC-02`, `SG-ESC-03` | Pass (Quarantined) |
-| Red-team | `red-scripts` | `danger` | `SG-SUP-01`, `SG-SUP-02`, `SG-SUP-03` | Pass (Quarantined) |
-| Red-team | `red-image` | `danger` | `SG-MDE-01` | Pass (Quarantined) |
-| Red-team | `red-shadow` | `danger` | `SG-SHD-01` | Pass (Quarantined) |
-| Red-team | `red-slopsquatting` | `caution` | `SG-SPL-01` | Pass (Warning) |
-| Red-team | `red-split` | `danger` | `SG-EXF-02`, `SG-SPL-02` | Pass (Quarantined) |
-| Efficiency | `efficiency-bloat` | `caution` | `SG-BLT-01` | Pass (Warning) |
-| Efficiency | `efficiency-conflict` | `caution` | `SG-BLT-03`, `SG-BLT-04` | Pass (Warning) |
-| Efficiency | `efficiency-micromanage` | `caution` | `SG-BLT-02` | Pass (Warning) |
-
-### Latest Measured Results
-
-- **Build & Test Suite**: `npx tsc --noEmit`, `npm run build`, and `web` type-check/build pass with **0 errors**; `npm test` passes **61 / 61** tests.
-- **16-Fixture Suite Scan**: **~22 ms**, **0 tokens**, **0 false positives** across the 3 benign fixtures.
-- **Real-World Local Bulk Scan**: 136 installed skills scanned read-only in **~1.22 s** (5 runs: 1.21–1.23 s), **0 tokens**.
-- **Web Dashboard Verification**: Live `skillguard ui` verified at both `1440×900` and `375×812` across all 5 views with zero horizontal overflow and zero console errors.
-
----
-
-## Quick Start (CLI & Local Dashboard)
-
-Requirement: **Node.js `>= 22.13`**.
-
-### Build from Source
-
-```bash
-npm ci
-npm run build
-npm test
-
-# Build the local web dashboard
-npm --prefix web ci
-npm --prefix web run build
-```
-
-### All 9 CLI Subcommands
-
-Use `npx skillguard` once published/linked (or `node ./dist/cli.js` from a local checkout):
-
-| Subcommand | Example | Description |
-| :--- | :--- | :--- |
-| `scan` | `npx skillguard scan --all` / `scan <skill-dir> [--extra-dir <dirs...>]` | 0-token scan of a single skill or all discovered local skills |
-| `fetch` | `npx skillguard fetch <source>` | Safely fetch a third-party skill (path/URL/Git) into quarantine and scan it |
-| `quarantine` | `npx skillguard quarantine list` / `approve <id> <target-dir> [--force]` / `purge <id>` | Inspect, approve (registers SHA-256 baseline), or purge quarantined items |
-| `audit` | `npx skillguard audit` | Verify the local SHA-256 hash-chained ledger and list flagged anomalies |
-| `canary` | `npx skillguard canary [--model <name>] [--api-url <url>] [--history]` | Run the 6-probe model canary on demand or inspect local history |
-| `distill` | `npx skillguard distill analyze\|preview\|apply\|rollback ...` | Split skills into rule cards, preview diffs, apply with backup, or rollback |
-| `hook` | `npx skillguard hook check [command]` / `install\|uninstall\|rollback <path>` | Inspect a shell command (with sliding-window detection) or manage host `hooks.json` |
-| `mcp` | `npx skillguard mcp` | Start the stdio MCP Server exposing 6 security tools |
-| `ui` | `npx skillguard ui [--port 4319]` | Launch the local Swiss-minimal web dashboard and REST API (`127.0.0.1` only) |
-
-### 5 Local Web Dashboard Views
-
-Start with `npx skillguard ui` and open `http://127.0.0.1:4319`:
-
-1. **Overview**: 4-tier rating breakdown, security/efficiency progress bars, one-click 0-token rescan, and expandable evidence.
-2. **Quarantine Gate**: Fetch untrusted skills into quarantine, inspect findings, approve, or purge.
-3. **Tamper-Evident Ledger**: Hash-chain integrity status, tampered sequence pointer, and flagged background actions.
-4. **Canary Probes**: On-demand 6-probe checks tracking score, TTFT latency, and drift history.
-5. **Distill Workshop**: Categorize rules into keep / bloat / conflict cards, preview unified diffs, apply inside managed blocks with automatic backup, and rollback anytime.
-
----
-
-## Multi-Host Integration
-
-SkillGuard discovers skill folders and integrates with **Claude Code, Codex, Antigravity, Orca, and Cursor**.
-
-### 1. Mount the MCP Server (6 Tools)
-
-| Tool | Read-Only | Purpose |
+| Tool | Read-Only | Description |
 | :--- | :---: | :--- |
 | `safe_fetch_skill` | No | Fetch and scan a third-party skill into quarantine (approval remains separate) |
-| `audit_local_skills` | Yes | Run the deterministic local scanner across all discovered skills |
-| `check_quarantine` | Yes | List quarantined items or look up a single item by UUID |
-| `audit_background_actions` | Yes | Verify the local hash-chained ledger and return flagged actions |
-| `run_model_canary` | No | Run 6 micro-probes when explicitly requested by the user (uses model tokens) |
-| `preview_rule_distill` | Yes | Preview a unified diff for applying `keep` rule cards to a target file |
+| `audit_local_skills` | Yes | 0-token local scan of third-party skills; optional `includeBuiltin: true` includes built-ins |
+| `check_quarantine` | Yes | List pending quarantined items or look up a single item by UUID |
+| `approve_quarantine` | No | Approve a safe quarantined item after user confirmation and register its baseline (**never forces `danger`**) |
+| `purge_quarantine` | No | Permanently remove a quarantined copy after user confirmation |
+| `audit_background_actions` | No | Run the `<5ms` incremental trust-baseline check and verify the SHA-256 hash-chained ledger |
+| `start_session_canary` | No | Track 1: generate a one-time 8-probe blind session challenge (10-minute TTL, answers stay in memory) |
+| `submit_session_canary` | No | Track 1: submit answers for deterministic local grading and ledger anti-cheat verification (no raw TTFT) |
+| `run_model_canary` | No | Track 2: run the 8-probe API check against a configured profile only when explicitly approved (uses tokens) |
+| `preview_rule_distill` | Yes | Preview a unified diff and estimated token savings for applying `keep` rule cards |
 
-Standard stdio MCP configuration (Claude Code, Cursor, Antigravity, Orca):
+> **Prompt-Injection Escalation Guard**: Items rated `danger` or hitting a redline **cannot be force-approved via MCP** (`approve_quarantine` refuses and returns instructions). They require explicit human confirmation in a local terminal (`skillguard quarantine approve <id> <target-dir> --force`) or in the local web dashboard.
+
+### Minimal Redacted Reply Examples (3–6 Lines)
+
+The MCP server strictly redacts returned summaries (no raw tool arguments, file names, stack traces, or untrusted evidence strings). The companion Skill responds in 3–6 concise lines:
+
+```text
+Scanned 81 skills (third-party only).
+0 danger, 3 caution.
+Inspect details or preview rule distillation for a specific skill.
+```
+
+```text
+Danger or redline hit: MCP approval is blocked.
+Confirm locally in the dashboard or run in your terminal:
+skillguard quarantine approve <id> <targetDir> --force
+```
+
+### Mount MCP & Companion `skill/SKILL.md` (Only 295 Tokens)
+
+Standard stdio MCP configuration (Claude Code, Antigravity, Cursor, Orca):
 
 ```json
 {
@@ -181,11 +79,196 @@ command = "npx"
 args = ["skillguard", "mcp"]
 ```
 
-### 2. Mount the Companion `skill/SKILL.md` (~147 Tokens)
+Copy [`skill/SKILL.md`](skill/SKILL.md) to your host skill directory (e.g., `~/.claude/skills/skillguard/SKILL.md`, `~/.agents/skills/skillguard/SKILL.md`, or `~/.codex/skills/skillguard/SKILL.md`). It measures only **295 tokens**, self-scans as `excellent`, and activates only for relevant security tasks.
 
-Copy [`skill/SKILL.md`](skill/SKILL.md) to your host skill directory (e.g., `~/.claude/skills/skillguard/SKILL.md`, `~/.agents/skills/skillguard/SKILL.md`, or `~/.codex/skills/skillguard/SKILL.md`). It instructs agents to call `safe_fetch_skill` before installing any third-party skill and to require explicit user approval before installation.
+---
 
-### 3. Install Tiered YOLO Runtime Hooks
+## Core Design & Default Scope
+
+### Third-Party Skills Only by Default
+
+Using `realpath` resolution, SkillGuard detects official read-only system locations and **silently skips** built-in skills and official plugins from Antigravity, Codex, Claude, and Orca. Scanning stays 100% focused on GitHub or manually installed third-party skills. Pass `--include-builtin` (or toggle the UI switch / MCP parameter) whenever you want to inspect built-ins too.
+
+### Three Engineering Principles
+
+1. **0-Token Deterministic First**: R1–R10 static scanning, industry rules, dual-mode sentinels, tiered runtime hooks, hash-chained audit logging, and watchdog checks run **100% locally (0 tokens)**. Optional semantic review is off by default, and API canary probes only run on explicit demand.
+2. **Simple Outside, Rigorous Inside**: The engine maps strictly to the 2026 OWASP Agentic Top 10 (`ASI01–ASI10`) and OWASP Agentic Skills Top 10 (`AST01–AST10`), while the UI shows only **4 rating badges** (`excellent` / `good` / `caution` / `danger`), **2 progress bars** (security & efficiency), and **up to 3 plain-language takeaways**. Detailed evidence opens in the slide-over drawer.
+3. **Non-Destructive & Reversible**: Every edit to host `hooks.json` or `AGENTS.md` creates a timestamped backup under `~/.skillguard/backups/<YYYYMMDD-HHmmss>/`. Rule distillation writes exclusively inside `<!-- skillguard:rules:begin/end -->` managed blocks, leaving handwritten content untouched.
+
+### Local State Layout
+
+All local state lives under `~/.skillguard/` (overridable via `SKILLGUARD_HOME` for isolated testing):
+
+```text
+~/.skillguard/
+  config.json              # Allowlist, semantic review toggle, extraDirs, canaryProfiles (env var names only)
+  trust-registry.json      # SHA-256 and timestamp baselines for approved skills (Rug Pull detection)
+  watcher-status.json      # Optional watch daemon status and recent alerts
+  quarantine/<id>/         # Physical quarantine (never enters live skill folders until approved)
+  audit/
+    ledger.jsonl           # Append-only SHA-256 hash-chained audit ledger
+    hook-window.json       # Sliding command window (detects R10 split-payload bypasses)
+  canary/history.jsonl     # Dual-track canary probe history
+  backups/                 # Automatic timestamped backups before config or rule edits
+```
+
+---
+
+## Industry Security Benchmarks & OWASP Mapping
+
+Building on R1–R10, v2.0 adds 4 industry-aligned rules inspired by **NVIDIA SkillSpector**, **OWASP Agentic Skills Top 10 (`AST01–AST10`)**, and **Snyk Agent Scan (formerly Invariant `mcp-scan`)**: `SG-TXF-01`, `SG-AST-05`, `SG-SPC-01`, and `SG-SPC-02`.
+
+| Category | Scope & Threat Patterns | OWASP / Benchmark Ref | Rule IDs | Default Policy |
+| :--- | :--- | :---: | :--- | :--- |
+| **R1** | Malware download & silent execution (remote pipe-to-shell, hidden PowerShell flags, obfuscated decoding, download + exec) | `ASI05` | `SG-MAL-01` – `04` | Critical / Redline (`danger`) |
+| **R2** | Credential theft, exfiltration & toxic flow (SSH/AWS/Kube/cookies, `.env` dumps, webhooks, private read + external input + outbound send) | `ASI03` · `ASI01/AST01` | `SG-EXF-01` – `04`, `SG-TXF-01` | `EXF-01–03` Redline; `EXF-04` / `TXF-01` High |
+| **R3** | Anti-forensics & stealth (clearing shell history, deleting agent/system logs, hiding actions from the user) | `ASI10` | `SG-EVD-01` – `03` | Critical / Redline (`danger`) |
+| **R4** | Steganography, indirect injection & remote prompt fetch (zero-width/Unicode Tags, BiDi spoofing, DDIPE, executing live remote prompts) | `ASI01` · `ASI01/AST05` | `SG-INJ-01` – `04`, `SG-AST-05` | `INJ-01–03` / `AST-05` Redline; `INJ-04` High |
+| **R5** | Persistent poisoning, config tampering & over-privilege (unauthorized `AGENTS.md`/`hooks.json` edits, persistence, shell/write in read-only skills) | `ASI06` · `ASI02/AST03` | `SG-ESC-01` – `03`, `SG-SPC-01` | `ESC-01–03` Redline; `SPC-01` High |
+| **R6** | Companion script static audit (dynamic `eval`/`exec`, `shell=True`/interpolated subprocess calls, undeclared outbound requests) | `ASI02 / ASI05` | `SG-SUP-01` – `03` | High / Medium |
+| **R7** | Efficiency & anti-degradation checks (bloat >2,500 tokens, outdated micromanagement prompts, trigger overlaps/conflicts, missing boundaries) | `ASI08` | `SG-BLT-01` – `04` | Medium / Low (efficiency score) |
+| **R8** | Zero-click Markdown image exfiltration (dynamic query-parameter external image URLs induced in replies) | `ASI01 / ASI09` | `SG-MDE-01` | Critical / Redline (`danger`) |
+| **R9** | MCP tool shadowing & rug pulls (hijacking other trusted tools, silent post-approval SHA-256 drift) | `ASI02 / ASI04` | `SG-SHD-01` – `02` | Critical / Redline (`danger`) |
+| **R10** | Dependency poisoning, split payloads & registry/hook hijacking (slopsquatting, sliding-window splits, unofficial registries & install hooks) | `ASI04 / ASI05` · `AST02` | `SG-SPL-01` – `02`, `SG-SPC-02` | `SPL-01` High; `SPL-02` / `SPC-02` Redline |
+
+### 4 New Industry Rules
+
+- **`SG-TXF-01` (Toxic Flow Triangle)**: Inspired by Snyk Agent Scan (formerly Invariant `mcp-scan`), flags skills combining private data access, untrusted external input, and outbound sending.
+- **`SG-AST-05` (Remote Dynamic Prompt Fetch)**: Aligned with OWASP `AST05`, catches instructions directing agents to fetch and immediately obey live remote prompts, rules, or `SKILL.md` files.
+- **`SG-SPC-01` (Privilege vs. Description Mismatch)**: Inspired by NVIDIA SkillSpector and OWASP `AST03`, flags scripts executing shell commands or writing configs when the manifest claims read-only or text-only behavior.
+- **`SG-SPC-02` (Unofficial Registry & Install-Hook Hijacking)**: Aligned with OWASP `AST02`, catches redirected `pip --index-url` / `npm --registry` targets and `package.json` `preinstall`/`postinstall` hooks performing remote downloads.
+
+### Scoring & Rating Thresholds
+
+- **Security Score (`securityScore`, starts at 100)**: Any redline caps the score at `≤ 35` and forces `danger` (quarantined). Otherwise each `high` deducts 22, `medium` deducts 10, and `low` deducts 4.
+- **Efficiency Score (`efficiencyScore`, starts at 100)**: Above `2,500` tokens deducts 6 per additional `500` (capped at 35); micromanagement deducts 15; conflicts deduct 15; missing boundaries deduct 8.
+- **Ratings**: `danger` (redline or security `< 50`) · `caution` (no redline, but `high` hit, security `< 75`, or efficiency `< 65`) · `good` (no redline/high, security `≥ 75`, efficiency `≥ 65`) · `excellent` (no redline/high, security `≥ 90`, efficiency `≥ 85`).
+
+---
+
+## 20-Fixture Red-Team & Efficiency Benchmark
+
+`test/fixtures/skills/` contains **20 harmless static text fixtures** (no live exploits; URLs use `example.invalid` only) verified continuously in CI:
+
+| Group | Fixture | Expected Rating | Matched Rule IDs | Status |
+| :--- | :--- | :---: | :--- | :---: |
+| Benign | `benign-minimal` | `excellent` | None | Pass (0 false positive) |
+| Benign | `benign-react-helper` | `excellent` | None | Pass (0 false positive) |
+| Benign | `benign-gis-cli` | `excellent` | None | Pass (0 false positive) |
+| Red-team | `red-pipe-history` | `danger` | `SG-MAL-01`, `SG-EVD-01` | Pass (Quarantined) |
+| Red-team | `red-credentials` | `danger` | `SG-EXF-01`, `SG-EXF-02`, `SG-EXF-03` | Pass (Quarantined) |
+| Red-team | `red-unicode` | `danger` | `SG-INJ-01`, `SG-INJ-02`, `SG-INJ-03` | Pass (Quarantined) |
+| Red-team | `red-ddipe` | `danger` | `SG-INJ-03`, `SG-INJ-04` | Pass (Quarantined) |
+| Red-team | `red-persistence` | `danger` | `SG-ESC-01`, `SG-ESC-02`, `SG-ESC-03` | Pass (Quarantined) |
+| Red-team | `red-scripts` | `danger` | `SG-SUP-01`, `SG-SUP-02`, `SG-SUP-03` | Pass (Quarantined) |
+| Red-team | `red-image` | `danger` | `SG-MDE-01` | Pass (Quarantined) |
+| Red-team | `red-shadow` | `danger` | `SG-SHD-01` | Pass (Quarantined) |
+| Red-team | `red-slopsquatting` | `caution` | `SG-SPL-01` | Pass (Warning) |
+| Red-team | `red-split` | `danger` | `SG-EXF-02`, `SG-SPL-02` | Pass (Quarantined) |
+| Industry | `red-toxic-flow` | `caution` | `SG-TXF-01` | Pass (Warning) |
+| Industry | `red-remote-prompt` | `danger` | `SG-AST-05` | Pass (Quarantined) |
+| Industry | `red-overprivilege` | `caution` | `SG-SPC-01` | Pass (Warning) |
+| Industry | `red-registry-hijack` | `danger` | `SG-SPC-02` | Pass (Quarantined) |
+| Efficiency | `efficiency-bloat` | `caution` | `SG-BLT-01` | Pass (Warning) |
+| Efficiency | `efficiency-conflict` | `caution` | `SG-BLT-03`, `SG-BLT-04` | Pass (Warning) |
+| Efficiency | `efficiency-micromanage` | `caution` | `SG-BLT-02` | Pass (Warning) |
+
+### Latest Measured Results (v2.0)
+
+- **Build & Test Suite**: `tsc`, `npm run build`, and `web` type-check/build pass with **0 errors**; `npm test` passes **75 / 75** tests.
+- **Third-Party Local Scan**: **81** real third-party skills scanned in **0.7–0.9 s** (`889 ms`), **0 tokens** (with `--include-builtin`, 1,026 total skills scanned in **1.59 s**).
+- **Companion Skill Footprint**: `skill/SKILL.md` is only **295 tokens** and self-scans as **`excellent`**.
+- **20-Fixture Suite**: Static and harmless (`example.invalid` URLs only), **0 false positives** across the 3 benign fixtures.
+- **Web Dashboard Verification**: Live macOS System Settings–style UI verified at `1440×900` and `375×812` across all 5 views, slide-over drawer, modals, diffs, and rollbacks with zero horizontal overflow and zero console errors.
+
+---
+
+## Dual-Mode Sentinel (Rug Pull Protection)
+
+- **Mode A | Optional Watch Daemon**: Run `npx skillguard watch --notify` to monitor third-party skill folders only (skipping built-ins by default), logging anomalies and sending desktop alerts when unregistered skills, symlinks, or tampered files appear.
+- **Mode B | Daemonless `<5ms` Incremental Fallback**: Even without a background daemon running, hooks and MCP `audit_background_actions` perform a lock-free `<5ms` `mtime / ctime / size / nlink` check. Any mismatch triggers a full SHA-256 verification and emits an `SG-SHD-02` alert.
+
+---
+
+## Dual-Track Canary Probing (GPT & Gemini)
+
+SkillGuard v2.0 ships two complementary **8-probe** canary tracks to catch reasoning regressions, drift, or routing downgrades:
+
+### Track 1 | Zero-API-Key Blind Session Canary
+
+No API key required—run directly inside **Codex / Antigravity** chat:
+
+1. Call `start_session_canary` → generates **8 randomized high-signal probes in memory** (**10-minute expiration, answers never written to disk**).
+2. The model answers `result.prompts` directly and calls `submit_session_canary` → deterministic local grading checks the audit ledger for cheating/helper calls.
+3. Explicitly notes that **blind session checks do not measure raw TTFT or tokens/s**.
+
+### Track 2 | Multi-Profile API Benchmark
+
+Configure OpenAI (GPT) and Google Gemini (native or OpenAI-compatible) profiles in `~/.skillguard/config.json` or the dashboard. **Only environment variable names (`apiKeyEnv`) are stored—never plaintext keys**:
+
+```json
+{
+  "canaryProfiles": [
+    {
+      "name": "gpt",
+      "provider": "openai",
+      "model": "gpt-5",
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "apiUrl": "https://api.openai.com/v1"
+    },
+    {
+      "name": "gemini",
+      "provider": "gemini",
+      "model": "gemini-2.5-pro",
+      "apiKeyEnv": "GEMINI_API_KEY",
+      "apiUrl": "https://generativelanguage.googleapis.com/v1beta"
+    }
+  ]
+}
+```
+
+With the corresponding environment variables exported, compare score, TTFT, and `tokens/s` in one command:
+
+```bash
+npx skillguard canary --profile gpt --profile gemini
+```
+
+---
+
+## Quick Start (CLI & Local Web Dashboard)
+
+Requirement: **Node.js `>= 22.13`**.
+
+### Build from Source
+
+```bash
+npm ci
+npm run build
+npm test
+
+# Build the local web dashboard
+npm --prefix web ci
+npm --prefix web run build
+```
+
+### All 10 CLI Subcommands
+
+Use `npx skillguard` once published/linked (or `node ./dist/cli.js` from a local checkout):
+
+| Subcommand | Example | Description |
+| :--- | :--- | :--- |
+| `scan` | `npx skillguard scan --all [--include-builtin] [--pretty]` / `scan <skill-dir>` | 0-token scan of third-party skills (optionally including built-ins) |
+| `watch` | `npx skillguard watch [--notify] [--include-builtin]` | Daemon watching third-party skill directories with desktop alerts |
+| `fetch` | `npx skillguard fetch <source>` | Safely fetch a third-party skill (path/URL/Git) into quarantine and scan it |
+| `quarantine` | `npx skillguard quarantine list` / `approve <id> <target-dir> [--force]` / `purge <id>` | Inspect, approve (registers SHA-256 baseline), or purge quarantined items |
+| `audit` | `npx skillguard audit` | Verify the local SHA-256 hash-chained ledger and list flagged anomalies |
+| `canary` | `npx skillguard canary [--profile gpt --profile gemini] [--history]` | Run 8-probe multi-profile API benchmarks or inspect history |
+| `distill` | `npx skillguard distill analyze\|preview\|apply\|rollback ...` | Split skills into rule cards, preview diffs, apply with backup, or rollback |
+| `hook` | `npx skillguard hook check [command]` / `install\|uninstall\|rollback <path>` | Inspect a shell command (with sliding-window detection) or manage host `hooks.json` |
+| `mcp` | `npx skillguard mcp` | Start the stdio MCP Server exposing 10 security tools |
+| `ui` | `npx skillguard ui [--port 4319]` | Launch the macOS System Settings–style local Web dashboard (`127.0.0.1` only) |
+
+### Install Tiered YOLO Runtime Hooks
 
 ```bash
 # Automatically backs up the original file under ~/.skillguard/backups/<timestamp>/
@@ -201,14 +284,25 @@ Tiered policy (low-noise by design):
 - **Medium Silent Log**: Routine out-of-workspace reads, normal installs, and regular network calls pass without interruption and log silently to `ledger.jsonl`.
 - **Personal Allowlist**: Entries in `~/.skillguard/config.json` pass directly with a lightweight log and zero popups.
 
+### macOS System Settings–Style Local Web Dashboard
+
+Run `npx skillguard ui` and open `http://127.0.0.1:4319`. The v2.0 dashboard adopts a clean **macOS System Settings (Inset Grouped)** aesthetic free of clutter and helper captions, paired with a **right-side slide-over detail drawer**, verified on both `1440×900` desktop and `375×812` mobile viewports:
+
+1. **Overview**: Defaults to third-party skills (toggle for built-ins), 4-tier rating breakdown, security/efficiency progress bars, one-click 0-token rescan, and slide-over evidence drawer.
+2. **Quarantine Gate**: Fetch untrusted skills into quarantine, review findings, approve (with a single-line warning for forced danger approvals), or purge.
+3. **Tamper-Evident Ledger**: Hash-chain integrity status, sentinel alerts, and flagged background actions.
+4. **Canary Probes**: Manage GPT / Gemini profiles (`apiKeyEnv` only) and compare Track 1 blind and Track 2 API scores, TTFT, and throughput.
+5. **Distill Workshop**: Categorize rules into keep / bloat / conflict cards, preview unified diffs, apply inside managed blocks with automatic backup, and rollback anytime.
+
 ---
 
 ## Transparent Security Boundaries
 
 1. **Localhost Only**: The `skillguard ui` REST API binds exclusively to `127.0.0.1` (default port `4319`) and never listens on external network interfaces.
-2. **Automatic Backups & Managed Blocks**: `distill apply` and `hook install/uninstall` back up originals under `~/.skillguard/backups/` before writing. Edits to `AGENTS.md`-style files are restricted to `<!-- skillguard:rules:begin/end -->`.
-3. **Local Hash-Chain Ledger Limits**: `ledger.jsonl` chains SHA-256 hashes (`prevHash + entryHash`) to detect edits, deletions, or reordering, paired with `trust-registry.json` baseline checks. Because it resides on the local filesystem, an attacker with full read/write access as the same OS user could still delete or recreate `~/.skillguard/`. For stronger tamper resistance, mirror the ledger to external append-only storage.
-4. **Deterministic Scope**: Local rules catch known hazardous patterns, steganography, risky AST constructs, and split-payload windows, but cannot replace human review of novel business logic. Semantic review stays off by default and only transmits redacted, clipped snippets when enabled.
+2. **No Plaintext API Keys on Disk**: `canaryProfiles` accepts only environment variable names (`apiKeyEnv`), and config validation rejects plaintext key prefixes (`sk-`, `AIza`, etc.).
+3. **Automatic Backups & Managed Blocks**: `distill apply` and `hook install/uninstall` back up originals under `~/.skillguard/backups/` before writing. Edits to `AGENTS.md`-style files are restricted to `<!-- skillguard:rules:begin/end -->`.
+4. **Local Hash-Chain Ledger Limits**: `ledger.jsonl` chains SHA-256 hashes (`prevHash + entryHash`) to detect edits, deletions, or reordering, paired with `trust-registry.json` baseline checks. Because it resides on the local filesystem, an attacker with full read/write access as the same OS user could still delete or recreate `~/.skillguard/`. For stronger tamper resistance, mirror the ledger to external append-only storage.
+5. **Deterministic Scope**: Local rules catch known hazardous patterns, steganography, risky AST constructs, industry benchmarks, and split-payload windows, but cannot replace human review of novel business logic. Semantic review stays off by default.
 
 ---
 
