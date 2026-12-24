@@ -140,14 +140,15 @@ test('quarantineId allows caution direct distill into AGENTS.md and blocks dange
   const options = { scan: { cwd } };
   const previewOk = await handleToolCall('preview_rule_distill', { quarantineId: cautionItem.id, targetPath: agents }, options);
   assert.equal(previewOk.isError, undefined);
-  const applyOk = await handleToolCall('apply_rule_distill', { quarantineId: cautionItem.id }, options);
+  const { previewHash } = previewOk.structuredContent!.result as { previewHash: string };
+  const applyOk = await handleToolCall('apply_rule_distill', { quarantineId: cautionItem.id, previewHash }, options);
   assert.equal(applyOk.isError, undefined);
   assert.match(readFileSync(agents, 'utf8'), /Keep heading levels consistent/);
 
   const previewBlocked = await handleToolCall('preview_rule_distill', { quarantineId: dangerItem.id, targetPath: agents }, options);
   assert.equal(previewBlocked.isError, true);
   assert.match(String(previewBlocked.structuredContent?.summaryText), /严禁直通蒸馏/);
-  const applyBlocked = await handleToolCall('apply_rule_distill', { quarantineId: dangerItem.id }, options);
+  const applyBlocked = await handleToolCall('apply_rule_distill', { quarantineId: dangerItem.id, previewHash }, options);
   assert.equal(applyBlocked.isError, true);
 });
 
@@ -179,7 +180,7 @@ test('pruneMissing only removes missing trust entries, keeps existing ones, and 
   assert.match(String(mcpReply.structuredContent?.summaryText), /已核销缺失基线 0 条/);
 });
 
-test('release metadata is unified at 1.0.0 and README docs exclude v2.x/0.2.1 labels', () => {
+test('release metadata and product documentation use 1.0.0', () => {
   assert.equal(version, '1.0.0');
   const rootPkg = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
   const rootLock = JSON.parse(readFileSync(join(repo, 'package-lock.json'), 'utf8'));

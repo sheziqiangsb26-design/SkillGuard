@@ -9,8 +9,8 @@ import { watchdog } from './audit/watchdog.ts';
 import { loadCanaryHistory, runCanary } from './canary/runner.ts';
 import { distillCardSchema } from './core/api-contract.ts';
 import { version } from './core/version.ts';
-import { analyzeSkill, analyzeSkills, distillSelection } from './distill/extractor.ts';
-import { applyDistill, previewDistill, rollbackDistill } from './distill/writer.ts';
+import { analyzeSkill, analyzeSkills } from './distill/extractor.ts';
+import { analyzeDistillSources, applyDistill, applyDistillFromSources, previewDistill, previewDistillFromSources, rollbackDistill } from './distill/writer.ts';
 import { approve, fetchToQuarantine, getQuarantinePayloadForDistill, listQuarantineItems, purge } from './quarantine/manager.ts';
 import { guardCommand } from './runtime/hook-guard.ts';
 import { pruneMissingTrustEntries, startWatchDaemon } from './runtime/watcher.ts';
@@ -42,18 +42,28 @@ function milliseconds(value: string) {
   return number;
 }
 
-function distillInput(args: string[], { cards: cardsFile, target: requested, quarantineId }: { cards?: string; target?: string; quarantineId?: string }) {
-  const dirs = quarantineId ? [getQuarantinePayloadForDistill(quarantineId).payloadPath] : [...args];
-  if (!dirs.length && !cardsFile) throw new Error('请指定至少一个 Skill 目录或 --quarantine-id。');
+interface DistillCliOptions {
+  cards?: string;
+  target?: string;
+  quarantineId?: string;
+  subSkill?: string;
+  previewHash?: string;
+  json?: boolean;
+}
+
+function distillInput(args: string[], { cards: cardsFile, target: requested, quarantineId, subSkill }: DistillCliOptions) {
+  const dirs = [...args];
+  if ((subSkill && !quarantineId) || (quarantineId && (dirs.length || cardsFile))) {
+    throw new Error('请选择技能目录、规则卡片或隔离项。子技能仅适用于合集。');
+  }
+  if (!dirs.length && !cardsFile && !quarantineId) throw new Error('请指定至少一个 Skill 目录或 --quarantine-id。');
   const last = dirs.at(-1);
   const positionalTarget = !quarantineId && dirs.length > 1 && last !== undefined &&
     /(?:\.(?:md|markdown|mdx|txt|adoc|rst)$|(?:^|[\\/])README$)/i.test(last) &&
     !existsSync(join(last, 'SKILL.md'));
   const target = requested ?? (positionalTarget ? dirs.pop()! : './AGENTS.md');
-  const cards = cardsFile ? z.array(distillCardSchema).parse(JSON.parse(readFileSync(cardsFile, 'utf8'))) :
-    dirs.length === 1 ? analyzeSkill(dirs[0]).filter(card => card.bucket === 'keep') : distillSelection(analyzeSkills(dirs));
-  if (!cards.length) throw new Error('没有可保留的规则。');
-  return { cards, target };
+  const cards = cardsFile ? z.array(distillCardSchema).parse(JSON.parse(readFileSync(cardsFile, 'utf8'))) : undefined;
+  return { cards, target, sources: quarantineId ? { quarantineId, subSkill } : { skillDirs: dirs } };
 }
 
 export function createCli() {
@@ -99,8 +109,9 @@ export function createCli() {
   const quarantine = cli.command('quarantine').description('管理隔离项');
   quarantine.command('list').description('列出隔离项').action(() => print(listQuarantineItems()));
   quarantine.command('approve <id> <target-dir>').description('批准安装指定隔离项')
-    .option('--force', '明确批准安装被判危险的隔离项')
-    .action((id, targetDir, options) => print(approve(id, targetDir, { force: options.force })));
+    .option('--force', '人工批准被判危险的单技能')
+    .option('--sub-skill <selector...>', '选装合集子技能，接受编号或名称')
+    .action((id, targetDir, options) => print(approve(id, targetDir, { force: options.force, subSkills: options.subSkill })));
   quarantine.command('purge <id>').description('删除指定隔离项').action(id => print(purge(id)));
 
   cli.command('audit').description('核验本地审计账本并查看异常')
@@ -110,7 +121,7 @@ export function createCli() {
       const pruned = pruneMissingTrustEntries();
       print({ ...watchdog(), pruned: pruned.pruned });
     });
-  cli.command('canary').description('手动运行八题推理与六题行为指纹')
+  cli.command('canary').description('手动运行四题工程压测与六题行为指纹')
     .option('--profile <name...>', '依次测试一个或多个模型配置')
     .option('--model <model>', '模型名称')
     .option('--api-url <url>', 'OpenAI 兼容端点')
@@ -126,9 +137,12 @@ export function createCli() {
   const distill = cli.command('distill').description('分析、预览、写入或回滚规则');
   distill.command('analyze [skill-dirs...]').description('分析一个或多个 Skill 的规则卡片')
     .option('--quarantine-id <id>', '从隔离区指定非危险项进行分析')
-    .action((dirs: string[], options: { quarantineId?: string }) => {
+    .option('--sub-skill <selector>', '指定合集子技能编号或名称')
+    .action((dirs: string[], options: DistillCliOptions) => {
+      if (options.subSkill) return print(analyzeDistillSources({ ...options, ...(dirs.length ? { skillDirs: dirs } : {}) }));
       if (options.quarantineId) {
-        return print(analyzeSkill(getQuarantinePayloadForDistill(options.quarantineId).payloadPath));
+        if (dirs.length) throw new Error('请选择技能目录或隔离项。');
+        return print(analyzeSkill(getQuarantinePayloadForDistill(options.quarantineId).payloadPath, { comparePeers: false }));
       }
       if (!dirs.length) throw new Error('请指定至少一个 Skill 目录或 --quarantine-id。');
       return print(dirs.length === 1 ? analyzeSkill(dirs[0]) : analyzeSkills(dirs));
@@ -137,17 +151,27 @@ export function createCli() {
     .option('--target <path>', '目标文档，默认为当前目录的 AGENTS.md')
     .option('--cards <file>', '已选规则卡片的 JSON 文件')
     .option('--quarantine-id <id>', '从隔离区指定非危险项进行免装蒸馏预览')
-    .action((dirs: string[], options) => {
-      const { cards, target } = distillInput(dirs, options);
-      process.stdout.write(previewDistill(cards, target).diff);
+    .option('--sub-skill <selector>', '指定合集子技能编号或名称')
+    .option('--json', '返回差异和预览哈希')
+    .action((dirs: string[], options: DistillCliOptions) => {
+      const { cards, target, sources } = distillInput(dirs, options);
+      const preview = cards ? previewDistill(cards, target) : previewDistillFromSources(sources, target);
+      if (options.json) {
+        const { diff, targetPath, estimatedTokens, previewHash } = preview;
+        return print({ diff, targetPath, estimatedTokens, previewHash });
+      }
+      process.stdout.write(preview.diff);
     });
   distill.command('apply [skill-dirs...]').description('备份后应用规则')
     .option('--target <path>', '目标文档，默认为当前目录的 AGENTS.md')
     .option('--cards <file>', '已选规则卡片的 JSON 文件')
     .option('--quarantine-id <id>', '从隔离区指定非危险项进行免装蒸馏写入')
-    .action((dirs: string[], options) => {
-      const { cards, target } = distillInput(dirs, options);
-      print(applyDistill(cards, target));
+    .option('--sub-skill <selector>', '指定合集子技能编号或名称')
+    .option('--preview-hash <hash>', '验证已确认的预览哈希')
+    .action((dirs: string[], options: DistillCliOptions) => {
+      const { cards, target, sources } = distillInput(dirs, options);
+      print(cards ? applyDistill(cards, target, options.previewHash) :
+        applyDistillFromSources(sources, target, { previewHash: options.previewHash }));
     });
   distill.command('rollback <backup-path>').description('从备份回滚规则')
     .action(path => print(rollbackDistill(path)));

@@ -30,6 +30,7 @@ test('all data paths follow SKILLGUARD_HOME at call time', t => {
   assert.deepEqual(getPaths(), {
     home,
     quarantine: join(home, 'quarantine'),
+    lessons: join(home, 'lessons.jsonl'),
     audit: join(home, 'audit'),
     canary: join(home, 'canary'),
     backups: join(home, 'backups'),

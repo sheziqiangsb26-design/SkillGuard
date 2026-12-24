@@ -1,6 +1,6 @@
 # TASKS.md — SkillGuard（`skillguard-oss`）Orca 五档多 Agent 执行看板
 
-> 仓库：`D:\Orca\skillguard`（分支 `main` ｜ Orca 显示名：`skillguard-oss`）
+> 仓库 `skillguard`，分支 `main`，Orca 显示名 `skillguard-oss`
 > 环境：Node.js 22.23.4 / npm 10.9.9 / Git 2.56.1
 > 拓扑：**M1–M3 主干串行打底 → 契约冻结 → M4 后端 (`main`) 与 M5 前端 (`ui-dashboard` 子 Worktree) 双轨并行 → QA 统一合流 → M6 开源发布**
 

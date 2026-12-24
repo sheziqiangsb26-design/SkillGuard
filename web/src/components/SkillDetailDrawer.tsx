@@ -24,7 +24,7 @@ export function SkillDetailDrawer({
 }: {
   report: ScanReport | null;
   onClose: () => void;
-  onGoToDistill: (sourcePath: string) => void;
+  onGoToDistill?: (sourcePath: string) => void;
   extraFooterActions?: ReactNode;
 }) {
   const [evidenceOpen, setEvidenceOpen] = useState(true);
@@ -41,7 +41,7 @@ export function SkillDetailDrawer({
       onClose={onClose}
       footer={
         <div className="flex items-center justify-between gap-2">
-          <button
+          {onGoToDistill ? <button
             type="button"
             onClick={() => {
               onClose();
@@ -51,7 +51,7 @@ export function SkillDetailDrawer({
           >
             <Scissors className="h-3.5 w-3.5" />
             <span>规则瘦身</span>
-          </button>
+          </button> : null}
           {extraFooterActions ? (
             <div className="flex items-center gap-2">{extraFooterActions}</div>
           ) : null}

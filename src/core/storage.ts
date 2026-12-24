@@ -3,6 +3,7 @@ import {
   lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { LocalError } from './local-error.ts';
 
 export function within(root: string, path: string) {
   const rel = relative(root, path);
@@ -11,16 +12,16 @@ export function within(root: string, path: string) {
 
 // Inspect the actual directory entries, including dangling links and Windows junctions.
 export function checkedPath(path: string) {
-  if (!path.trim() || path.includes('\0') || path.split(/[\\/]/).includes('..')) throw new Error('Unsafe path');
+  if (!path.trim() || path.includes('\0') || path.split(/[\\/]/).includes('..')) throw new LocalError('本地路径为空或包含上级目录。');
   if (process.platform === 'win32') {
     const local = path.replace(/^[a-z]:[\\/]/i, '');
     if (/^[\\/]{2}/.test(path) || /[:*?"<>|]/.test(local) ||
-        local.split(/[\\/]/).some(p => p !== '.' && /[. ]$/.test(p))) throw new Error('Unsafe Windows path');
+        local.split(/[\\/]/).some(p => p !== '.' && /[. ]$/.test(p))) throw new LocalError('Windows 本地路径格式无效。');
   }
   const full = resolve(path);
   for (let p = full;; p = dirname(p)) {
     const stat = lstatSync(p, { throwIfNoEntry: false });
-    if (stat?.isSymbolicLink() || (stat?.isFile() && stat.nlink > 1)) throw new Error('Unsafe link: ' + p);
+    if (stat?.isSymbolicLink() || (stat?.isFile() && stat.nlink > 1)) throw new LocalError('路径含有符号链接或硬链接（Unsafe link）。');
     if (p === dirname(p)) break;
   }
   return full;
@@ -34,7 +35,7 @@ export function ensureDir(path: string) {
 export function readOptional(path: string) {
   const stat = lstatSync(checkedPath(path), { throwIfNoEntry: false });
   if (!stat) return;
-  if (!stat.isFile()) throw new Error('Expected regular file');
+  if (!stat.isFile()) throw new LocalError('目标需要是常规文件。');
   return readFileSync(path);
 }
 

@@ -4,6 +4,7 @@ import { availableParallelism } from 'node:os';
 import { MessageChannel, Worker, isMainThread, receiveMessageOnPort, workerData } from 'node:worker_threads';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { loadConfig } from '../core/config.ts';
+import { LocalError } from '../core/local-error.ts';
 import { builtinClassifier, discoverSkillDirs, getPaths, hostLabels, pathKey, realDirectory } from '../core/paths.ts';
 import type { RuleHit, ScanReport, Whitelist } from '../core/types.ts';
 import { bloat, estimateTokens, profile, type Profile } from './bloat.ts';
@@ -27,6 +28,8 @@ export interface ScanOptions {
   extraDirs?: string[];
   whitelist?: Whitelist | false;
   agentsText?: string;
+  /** Compare staged Skills in isolation from other directories. */
+  comparePeers?: boolean;
   /** Bound local concurrency. Set to 1 to keep scanning on the caller thread. */
   parallelism?: number;
 }
@@ -118,12 +121,12 @@ function inspect(skill: Skill, peers: Profile[], config: ReturnType<typeof setti
       }
       if (!stat.isFile()) {
         if (inventory) continue;
-        throw new Error('Unsupported link or special file: ' + file);
+        throw new LocalError('技能目录含有不支持的链接（Unsupported link）或特殊文件。');
       }
       const main = file === 'SKILL.md' || (process.platform === 'win32' && file.toUpperCase() === 'SKILL.MD');
       if (main) manifestChecked = true;
       if (strictAudit && audit && auditable.test(name) && stat.size > maxAuditBytes) {
-        throw new Error('待蒸馏技能中存在超过 512 KiB 的可审计文件。');
+        throw new LocalError('待蒸馏技能中存在超过 512 KiB 的可审计文件。');
       }
       if (inventory && (stat.size > maxAuditBytes || !auditable.test(name))) {
         hash.update(JSON.stringify([file, stat.size, 'metadata']));
@@ -132,7 +135,7 @@ function inspect(skill: Skill, peers: Profile[], config: ReturnType<typeof setti
       const bytes = inventory && main && skill.bytes ? skill.bytes : readFileSync(path);
       hash.update(JSON.stringify([file, bytes.length])).update(bytes);
       if (main) {
-        if (!inventory && skill.bytes && !bytes.equals(skill.bytes)) throw new Error('SKILL.md changed during scan');
+        if (!inventory && skill.bytes && !bytes.equals(skill.bytes)) throw new LocalError('SKILL.md 在扫描期间发生变化。');
         if (skill.bytes) check(manifest, path);
       } else if (audit && bytes.length <= maxAuditBytes && auditable.test(name)) {
         // Reuse findings only for identical bytes, relative path and manifest
@@ -160,7 +163,7 @@ function inspect(skill: Skill, peers: Profile[], config: ReturnType<typeof setti
 
 type Inspection = ReturnType<typeof inspect>;
 function assemble(skill: Skill, parts: Inspection[]): ScanReport {
-  if (!parts.some(p => p.manifestChecked)) throw new Error('SKILL.md disappeared during scan');
+  if (!parts.some(p => p.manifestChecked)) throw new LocalError('SKILL.md 在扫描期间消失。');
   const { dir, manifest } = skill;
   const sha256 = parts.length === 1 ? parts[0].sha256 :
     createHash('sha256').update(parts.map(p => p.sha256).join('')).digest('hex');
@@ -184,12 +187,12 @@ function assemble(skill: Skill, parts: Inspection[]): ScanReport {
 export function scanSkillDir(skillDir: string, options: ScanOptions = {}, expectedManifest?: Buffer): ScanReport {
   const dir = realpathSync.native(skillDir);
   const skill = manifestAt(dir);
-  if (!skill) throw new Error('Missing regular SKILL.md: ' + dir);
-  if (expectedManifest && !skill.bytes?.equals(expectedManifest)) throw new Error('SKILL.md 在分析期间发生变化。');
+  if (!skill) throw new LocalError('缺少常规 SKILL.md 文件。');
+  if (expectedManifest && !skill.bytes?.equals(expectedManifest)) throw new LocalError('SKILL.md 在分析期间发生变化。');
   const config = settings(options);
   // A single scan uses sibling descriptions only for conflict detection.
   const peers: Profile[] = [];
-  for (const other of children(resolve(dir, '..'))) {
+  for (const other of options.comparePeers === false ? [] : children(resolve(dir, '..'))) {
     if (other === dir) continue;
     const peer = manifestAt(other);
     if (peer) peers.push(peer.scope);

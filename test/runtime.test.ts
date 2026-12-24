@@ -284,10 +284,7 @@ test('watchdog reports blocked, hidden, network and external anomalies', t => {
 test('contract matches SPEC routes and validates real response shapes', async t => {
   sandbox(t);
   const spec = readFileSync(join(import.meta.dirname, '../docs/SPEC.md'), 'utf8');
-  const routes = [...spec.matchAll(/(GET|POST) (\/api\/[a-z/:_-]+)/g)].map(m => m[0]);
-  for (const extra of ['GET /api/watcher/status', 'GET /api/canary/profiles', 'POST /api/canary/profiles', 'GET /api/health']) {
-    if (!routes.includes(extra)) routes.push(extra);
-  }
+  const routes = [...spec.matchAll(/(GET|POST|DELETE) (\/api\/[a-z/:_-]+)/g)].map(m => m[0]);
   assert.deepEqual(Object.values(API_CONTRACT).map(r => r.method + ' ' + r.path).sort(), routes.sort());
   const item = await fetchToQuarantine(fixture('benign-minimal'));
   API_CONTRACT.fetch.response.parse(item);
@@ -304,7 +301,7 @@ test('partial install failure restores registry and cleans staging', async t => 
   // A second link changes the file identity policy without changing the scanned bytes.
   linkSync(join(item.report.sourcePath, 'SKILL.md'), join(root, 'alias.md'));
   assert.throws(() => approve(item.id, target), /link/);
-  assert.deepEqual(readdirSync(target), []);
+  assert.equal(existsSync(target), false);
   assert.deepEqual(readTrustRegistry(), []);
   assert.equal(getQuarantineItem(item.id).status, 'quarantined');
 });

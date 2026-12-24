@@ -18,8 +18,49 @@ export function languageRequirements(text: string) {
   return requirements;
 }
 
+// Read only top-level metadata. Never interpret YAML tags, aliases or body examples.
+export function descriptionOf(src: Source) {
+  const front = /^\ufeff?---\s*$/.test(src.lines[0]);
+  const lines = src.lines;
+  for (let i = front ? 1 : 0; i < lines.length; i++) {
+    if (/^(?:---|\.\.\.)\s*$/.test(lines[i])) break;
+    const field = /^description:[ \t]*(.*)$/i.exec(lines[i]);
+    if (!field) continue;
+    const value = field[1].trim();
+    const block = /^([>|])([+-]?)(?:[ \t]+#.*)?$/.exec(value);
+    if (!block) return value;
+    const body: string[] = [];
+    let indent: number | undefined;
+    for (let row = i + 1; row < lines.length; row++) {
+      const line = lines[row];
+      if (!line.trim()) {
+        // The last empty array element represents a terminator, not another blank line.
+        if (row < lines.length - 1 || line.length) body.push('');
+        continue;
+      }
+      const spaces = /^ */.exec(line)![0].length;
+      if (!spaces || (indent !== undefined && spaces < indent)) break;
+      indent ??= spaces;
+      body.push(line.slice(indent));
+    }
+    let description = '';
+    let previous = -1;
+    for (const [row, line] of body.entries()) {
+      if (!line) continue;
+      const folded = block[1] === '>' && previous >= 0 && !/^[ \t]/.test(body[previous]) && !/^[ \t]/.test(line);
+      description += folded ? (row === previous + 1 ? ' ' : '\n'.repeat(row - previous - 1)) :
+        '\n'.repeat(row - Math.max(previous, 0));
+      description += line;
+      previous = row;
+    }
+    const linesAtEnd = previous < 0 ? body.length : body.length - previous;
+    return description + '\n'.repeat(block[2] === '+' ? linesAtEnd : block[2] !== '-' && previous >= 0 ? 1 : 0);
+  }
+  return '';
+}
+
 export function profile(src: Source) {
-  const description = /^description:\s*(.+)$/im.exec(src.text)?.[1] ?? '';
+  const description = descriptionOf(src);
   const tokens = new Set(description.toLowerCase().match(/[\p{Script=Han}]|[a-z0-9_-]+/gu));
   const bounded = /when to use|适用范围|何时使用|触发条件|适用场景/i.test(src.text)
     && /don['’]t use|do not use|when to stop|退出条件|停止条件|不适用|何时停止/i.test(src.text);

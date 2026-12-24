@@ -1,12 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs';
-import { isAbsolute, join, parse, resolve } from 'node:path';
+import { isAbsolute, join, parse } from 'node:path';
 import { z } from 'zod';
 import { quarantineItemSchema } from '../core/api-contract.ts';
-import { getPaths } from '../core/paths.ts';
+import { LocalError } from '../core/local-error.ts';
+import { getPaths, pathKey } from '../core/paths.ts';
 import { atomicWrite, checkedPath, ensureDir, locked, readOptional, within } from '../core/storage.ts';
-import type { QuarantineItem } from '../core/types.ts';
+import type { QuarantineItem, ScanReport, SubSkill } from '../core/types.ts';
 import { scanSkillDir } from '../scanner/index.ts';
+import { checkBundleDependencies, discoverBundle, hasManifest, skillPath } from './bundle.ts';
 import { copyTree, importSource, safeName } from './import.ts';
 
 const stamp = z.strictObject({
@@ -23,24 +25,33 @@ export type TrustEntry = z.infer<typeof registrySchema>[number];
 
 // Same ordered full-byte digest as a single scan, without rule execution or
 // reading unrelated siblings. Directory stamps also detect new children.
-export function trustSnapshot(installedPath: string) {
+function treeSnapshot(path: string) {
   const hash = createHash('sha256');
   const stamps: z.infer<typeof stamp>[] = [];
+  let bytesRead = 0;
   function visit(path: string, file: string) {
     const stat = lstatSync(path);
     const directory = stat.isDirectory();
-    if (!directory && (!stat.isFile() || stat.nlink > 1)) throw new Error('Unsafe installation link');
+    if (!directory && (!stat.isFile() || stat.nlink > 1)) throw new LocalError('安装目录含有不安全链接（link）。');
+    if (stamps.length > 4096 || file.split('/').length > 33) throw new LocalError('安装目录的条目数或深度超过上限。');
     stamps.push({ path: file, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, directory });
     if (directory) {
       for (const name of readdirSync(path).sort()) visit(join(path, name), file ? file + '/' + name : name);
     } else {
+      if ((bytesRead += stat.size) > 64 * 1024 * 1024) throw new LocalError('安装目录超过 64 MiB。');
       const bytes = readFileSync(path);
+      if (bytes.length !== stat.size) throw new LocalError('文件在校验期间发生变化。');
       hash.update(JSON.stringify([file, bytes.length])).update(bytes);
     }
   }
-  visit(checkedPath(installedPath), '');
-  if (!stamps.some(s => s.path.toUpperCase() === 'SKILL.MD' && !s.directory)) throw new Error('Missing manifest');
+  visit(checkedPath(path), '');
   return { sha256: hash.digest('hex'), stamps };
+}
+
+export function trustSnapshot(installedPath: string) {
+  const snapshot = treeSnapshot(installedPath);
+  if (!snapshot.stamps.some(s => s.path.toUpperCase() === 'SKILL.MD' && !s.directory)) throw new LocalError('缺少 SKILL.md。');
+  return snapshot;
 }
 
 export function readTrustRegistry(): TrustEntry[] {
@@ -78,9 +89,18 @@ function save(item: QuarantineItem) {
 
 export function getQuarantineItem(id: string): QuarantineItem {
   const data = readOptional(join(itemDir(id), 'meta.json'));
-  if (!data) throw new Error('Unknown quarantine item');
+  if (!data) throw new LocalError('隔离项不存在。');
   const item = quarantineItemSchema.parse(JSON.parse(data.toString('utf8')));
-  if (item.id !== id || item.sha256 !== item.report.sha256) throw new Error('Invalid quarantine metadata');
+  if (item.id !== id || item.sha256 !== item.report.sha256 || (item.kind === 'bundle') !== Boolean(item.subSkills)) {
+    throw new LocalError('隔离项元数据不一致。');
+  }
+  const skills = item.subSkills ?? [];
+  if (new Set(skills.map(skill => skill.subId)).size !== skills.length ||
+      new Set(skills.map(skill => canonicalName(skill.relPath))).size !== skills.length ||
+      new Set(skills.map(skill => canonicalName(skill.name))).size !== skills.length ||
+      skills.some(skill => skill.report.skillName !== skill.name)) {
+    throw new LocalError('合集子技能元数据不一致。');
+  }
   return item;
 }
 
@@ -90,8 +110,30 @@ export function listQuarantineItems() {
     existsSync(join(itemDir(id), 'meta.json'))).map(getQuarantineItem);
 }
 
-function scan(path: string) {
-  return scanSkillDir(checkedPath(path), { whitelist: false });
+function scan(path: string, bundled = false) {
+  const dir = checkedPath(path);
+  if (!hasManifest(dir)) throw new LocalError('缺少常规 SKILL.md 文件。');
+  const snapshot = trustSnapshot(dir);
+  const report = scanSkillDir(dir, { whitelist: false, agentsText: '', comparePeers: !bundled });
+  if (report.sha256 !== snapshot.sha256) throw new LocalError('隔离区载荷在扫描期间发生变化（changed）。');
+  return report;
+}
+
+const canonicalName = (name: string) => name.normalize('NFKC').trim().toLowerCase();
+const ratings = ['danger', 'caution', 'good', 'excellent'] as const;
+export const isDangerousReport = (report: ScanReport) =>
+  report.rating === 'danger' || report.hits.some(hit => hit.isRedline);
+
+function bundleReport(id: string, payload: string, sha256: string, skills: SubSkill[]): ScanReport {
+  const worst = skills.reduce((a, b) => ratings.indexOf(a.report.rating) <= ratings.indexOf(b.report.rating) ? a : b).report;
+  return {
+    id, sha256, skillName: '合集', sourcePath: payload, scannedAt: new Date().toISOString(),
+    rating: worst.rating, securityScore: Math.min(...skills.map(skill => skill.report.securityScore)),
+    efficiencyScore: Math.min(...skills.map(skill => skill.report.efficiencyScore)),
+    estimatedTokens: skills.reduce((sum, skill) => sum + skill.report.estimatedTokens, 0),
+    hits: skills.flatMap(skill => skill.report.hits.map(hit => ({ ...hit, file: skill.relPath + '/' + hit.file }))),
+    summaryPoints: worst.summaryPoints, quarantined: true, tokenCost: 0,
+  };
 }
 
 export async function fetchToQuarantine(source: string): Promise<QuarantineItem> {
@@ -101,21 +143,38 @@ export async function fetchToQuarantine(source: string): Promise<QuarantineItem>
   const payload = join(dir, 'payload');
   mkdirSync(dir, { mode: 0o700 });
   try {
-    await importSource(source, payload);
-    // Archives commonly contain a single wrapper directory.
-    if (!existsSync(join(payload, 'SKILL.md'))) {
+    const format = await importSource(source, payload);
+    if (!hasManifest(payload) && format === 'zip' &&
+      !['.claude-plugin', 'plugin.json', 'skills.json'].some(path => existsSync(join(payload, path)))) {
       const names = readdirSync(payload);
-      if (names.length !== 1 || !lstatSync(join(payload, names[0])).isDirectory()) throw new Error('Missing SKILL.md');
-      const wrapper = join(dir, 'wrapper');
-      renameSync(payload, wrapper);
-      renameSync(join(wrapper, names[0]), payload);
-      rmSync(wrapper, { recursive: true });
+      if (names.length === 1 && lstatSync(join(payload, names[0])).isDirectory() &&
+        (hasManifest(join(payload, names[0])) || ['.claude-plugin', 'plugin.json', 'skills.json']
+          .some(path => existsSync(join(payload, names[0], path))))) {
+        const wrapper = join(dir, 'wrapper');
+        renameSync(payload, wrapper);
+        renameSync(join(wrapper, names[0]), payload);
+        rmSync(wrapper, { recursive: true });
+      }
     }
-    const report = scan(payload);
-    const item: QuarantineItem = {
-      id, source, createdAt: new Date().toISOString(), sha256: report.sha256,
-      skillName: report.skillName, status: 'quarantined', report,
-    };
+    const base = { id, source, createdAt: new Date().toISOString(), status: 'quarantined' as const };
+    let item: QuarantineItem;
+    if (hasManifest(payload)) {
+      const report = scan(payload);
+      item = { ...base, kind: 'single', sha256: report.sha256, skillName: report.skillName, report };
+    } else {
+      const sha256 = treeSnapshot(payload).sha256;
+      const subSkills = discoverBundle(payload).map(({ dir, relPath }): SubSkill => {
+        checkBundleDependencies(dir);
+        const report = scan(dir, true);
+        return { subId: randomUUID(), name: report.skillName, relPath, report, status: 'quarantined' };
+      });
+      if (new Set(subSkills.map(skill => canonicalName(skill.name))).size !== subSkills.length) {
+        throw new LocalError('合集存在重名子技能。');
+      }
+      if (treeSnapshot(payload).sha256 !== sha256) throw new LocalError('合集载荷在扫描期间发生变化（changed）。');
+      const report = bundleReport(id, payload, sha256, subSkills);
+      item = { ...base, kind: 'bundle', sha256, skillName: report.skillName, report, subSkills };
+    }
     save(item);
     return item;
   } catch (error) {
@@ -124,69 +183,104 @@ export async function fetchToQuarantine(source: string): Promise<QuarantineItem>
   }
 }
 
-// targetDir is the approved Skills root. Never overwrite an existing installation.
-export function approve(id: string, targetDir: string, options: { force?: boolean } = {}) {
+function findSubSkill(item: QuarantineItem, selection: string | undefined) {
+  const skills = item.subSkills ?? [];
+  const selected = skills.find(skill => skill.subId === selection) ??
+    skills.find(skill => canonicalName(skill.name) === canonicalName(selection ?? ''));
+  if (!selected) throw new LocalError('请提供合集内有效的子技能编号或名称。');
+  return selected;
+}
+
+function verifiedSkill(payload: string, expected: ScanReport, sub?: SubSkill) {
+  const directory = sub ? skillPath(payload, sub.relPath) : checkedPath(payload);
+  const report = scan(directory, Boolean(sub));
+  if (report.sha256 !== expected.sha256 || report.skillName !== expected.skillName) {
+    throw new LocalError('隔离区载荷已发生变化（changed）。');
+  }
+  if (sub) checkBundleDependencies(directory);
+  return { directory, report, dangerous: isDangerousReport(report) || isDangerousReport(expected) };
+}
+
+export class QuarantineApprovalRefusal extends LocalError {}
+
+// targetDir is the approved Skills root. Keep each sub-skill's own trust baseline.
+export function approve(id: string, targetDir: string, options: { force?: boolean; subSkills?: string[] } = {}) {
   const { home, trustRegistry } = getPaths();
   return locked(trustRegistry, () => {
     const item = getQuarantineItem(id);
-    if (item.status !== 'quarantined') throw new Error('Item already approved');
+    if (item.status !== 'quarantined') throw new LocalError('隔离项已处理。');
     const payload = join(itemDir(id), 'payload');
-    const report = scan(payload);
-    if (report.sha256 !== item.sha256 || item.skillName !== report.skillName) throw new Error('Payload changed');
-    if ([report, item.report].some(r => r.rating === 'danger' || r.hits.some(hit => hit.isRedline)) && options.force !== true) {
-      throw new Error('Dangerous skill requires force: true');
+    const isBundle = item.kind === 'bundle';
+    if (isBundle && !options.subSkills?.length) throw new LocalError('请明确选择要安装的合集子技能。');
+    if (!isBundle && options.subSkills !== undefined) throw new LocalError('单技能不接受子技能选项。');
+    const selected = [...new Set(options.subSkills?.map(key => findSubSkill(item, key)) ?? [undefined])];
+    if (selected.some(skill => skill && skill.status !== 'quarantined')) throw new LocalError('选中的子技能已处理。');
+    const sources = selected.map(sub => verifiedSkill(payload, sub?.report ?? item.report, sub));
+    if (sources.some(source => source.dangerous) && (isBundle || options.force !== true)) {
+      throw new QuarantineApprovalRefusal(isBundle ? '危险子技能已独立锁定，无法放行。' : '危险技能需要本地人工确认并指定 --force。');
     }
-    if (!isAbsolute(targetDir) || /^[\\/]{2}/.test(targetDir)) throw new Error('Expected absolute local Skills root');
+    if (!isAbsolute(targetDir) || /^[\\/]{2}/.test(targetDir)) throw new LocalError('安装目标必须是本机技能目录的绝对路径。');
     const target = checkedPath(targetDir);
     if (target === parse(target).root || within(home, target) || target.split(/[\\/]/).some(s => /^(?:\.git|\.ssh|startup)$/i.test(s))) {
-      throw new Error('Unsafe install root');
+      throw new LocalError('安装目标目录不安全。');
     }
-    const name = safeName(report.skillName);
-    if (name.startsWith('.') || /^(?:hooks|startup|authorized_keys)$/i.test(name)) throw new Error('Unsafe skill name');
-    const installedPath = checkedPath(join(target, name));
-    if (within(home, installedPath) || existsSync(installedPath)) throw new Error('Install target unavailable');
     const previous = readTrustRegistry();
-    if (previous.some(entry => resolve(entry.installedPath) === installedPath)) throw new Error('Existing trust record');
+    const installedPaths = sources.map(({ report }) => {
+      const name = safeName(report.skillName);
+      if (name.startsWith('.') || /^(?:hooks|startup|authorized_keys)$/i.test(name)) throw new LocalError('技能名称不适合直接安装。');
+      const path = checkedPath(join(target, name));
+      if (within(home, path) || existsSync(path)) throw new LocalError('安装目标已存在或不可用。');
+      if (previous.some(entry => pathKey(entry.installedPath) === pathKey(path))) throw new LocalError('安装目标已有信任记录。');
+      return path;
+    });
     ensureDir(target);
-    const baseline = { installedPath, sha256: report.sha256, approvedAt: new Date().toISOString(), id };
-    // The registry lock serializes approval, cleanup and reconciliation. Only
-    // remove a directory that this transaction created exclusively.
-    let created = false;
+    const approvedAt = new Date().toISOString();
+    const created: string[] = [];
+    const staging = sources.map(() => join(target, '.skillguard-' + randomUUID()));
+    let persisted = false;
+    const existingRegistry = existsSync(trustRegistry);
     try {
-      const staging = join(target, '.skillguard-' + randomUUID());
-      try {
-        copyTree(payload, staging);
-        if (trustSnapshot(staging).sha256 !== baseline.sha256) throw new Error('Installation changed');
-        if (lstatSync(installedPath, { throwIfNoEntry: false })) throw new Error('Target exists');
-        renameSync(staging, installedPath);
-        created = true;
-      } finally {
-        rmSync(staging, { recursive: true, force: true });
+      for (const [i, source] of sources.entries()) {
+        copyTree(source.directory, staging[i]);
+        if (trustSnapshot(staging[i]).sha256 !== source.report.sha256) throw new LocalError('暂存副本哈希与扫描结果不一致。');
       }
-      const snapshot = trustSnapshot(installedPath);
-      if (snapshot.sha256 !== baseline.sha256) throw new Error('Installation changed');
-      persist([...previous, { ...baseline, stamps: snapshot.stamps }]);
-      save({ ...item, status: 'approved', targetInstallDir: installedPath });
-      return { ok: true as const, installedPath };
+      const entries = installedPaths.map((installedPath, i): TrustEntry => {
+        if (lstatSync(installedPath, { throwIfNoEntry: false })) throw new LocalError('安装目标已被占用。');
+        renameSync(staging[i], installedPath);
+        created.push(installedPath);
+        const snapshot = trustSnapshot(installedPath);
+        if (snapshot.sha256 !== sources[i].report.sha256) throw new LocalError('安装副本哈希与扫描结果不一致。');
+        return { installedPath, id: selected[i]?.subId ?? id, approvedAt, ...snapshot };
+      });
+      persist([...previous, ...entries]);
+      persisted = true;
+      const subSkills = item.subSkills?.map(skill => selected.includes(skill) ? { ...skill, status: 'approved' as const } : skill);
+      const status = subSkills?.some(skill => skill.status === 'quarantined') ? 'quarantined' : 'approved';
+      save(isBundle ? { ...item, status, subSkills } : { ...item, status, targetInstallDir: installedPaths[0] });
+      return { ok: true as const, installedPath: installedPaths[0], ...(isBundle ? { installedPaths } : {}) };
     } catch (error) {
-      if (created) rmSync(installedPath, { recursive: true, force: true });
-      persist(previous);
+      for (const path of created.reverse()) rmSync(path, { recursive: true, force: true });
+      if (persisted) {
+        if (existingRegistry) persist(previous);
+        else rmSync(trustRegistry, { force: true });
+      }
       throw error;
+    } finally {
+      for (const path of staging) rmSync(path, { recursive: true, force: true });
     }
   });
 }
 
-export class QuarantineDistillRefusal extends Error {}
+export class QuarantineDistillRefusal extends LocalError {}
 
 // Resolve a non-danger quarantine item's payload for direct rule distillation without installing.
-export function getQuarantinePayloadForDistill(id: string) {
+export function getQuarantinePayloadForDistill(id: string, subSkill?: string) {
   const item = getQuarantineItem(id);
-  const payloadPath = checkedPath(join(itemDir(id), 'payload'));
-  const report = scan(payloadPath);
-  if (report.sha256 !== item.sha256 || report.skillName !== item.skillName) {
-    throw new QuarantineDistillRefusal('隔离区载荷已发生变化，已拒绝蒸馏。');
-  }
-  if ([report, item.report].some(r => r.rating === 'danger' || r.hits.some(hit => hit.isRedline))) {
+  const sub = item.kind === 'bundle' ? findSubSkill(item, subSkill) : undefined;
+  if (!sub && subSkill !== undefined) throw new QuarantineDistillRefusal('单技能不接受子技能选项。');
+  if (sub?.status === 'purged') throw new QuarantineDistillRefusal('该子技能已粉碎。');
+  const { directory: payloadPath, report, dangerous } = verifiedSkill(join(itemDir(id), 'payload'), sub?.report ?? item.report, sub);
+  if (dangerous) {
     throw new QuarantineDistillRefusal('危险或命中红线的隔离项严禁直通蒸馏。');
   }
   return { item, payloadPath, report };

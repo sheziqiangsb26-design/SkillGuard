@@ -48,6 +48,14 @@ export interface ScanReport {
 }
 
 export interface QuarantineItem {
+  kind?: 'single' | 'bundle';
+  subSkills?: Array<{
+    subId: string;
+    name: string;
+    relPath: string;
+    report: ScanReport;
+    status: QuarantineItem['status'];
+  }>;
   id: string;
   skillName: string;
   source: string;
@@ -105,6 +113,7 @@ export interface CanaryProbeDetail {
 }
 
 export interface CanaryRunResult {
+  suiteVersion?: string;
   runId: string;
   timestamp: string;
   modelLabel: string;
@@ -145,6 +154,37 @@ export interface DistillAnalysis {
   estimatedTokens: number;
   savedPercent: number;
   unsafe: boolean;
+  sourceHash: string;
+}
+
+export interface QuarantineSelection {
+  quarantineId: string;
+  subSkill?: string;
+}
+
+export interface DistillSources extends Partial<QuarantineSelection> {
+  skillDirs?: string[];
+  lessonIds?: string[];
+  selectedRuleIds?: string[];
+}
+
+export interface DistillSelection extends DistillSources {
+  targetPath: string;
+  previewHash?: string;
+}
+
+export interface SkillLesson {
+  id: string;
+  skillName: string;
+  rule: string;
+  context: string;
+  scope: 'project' | 'global';
+  projectRoot?: string;
+  hitCount: number;
+  status: 'tentative' | 'ready' | 'promoted';
+  firstSeenAt: string;
+  lastSeenAt: string;
+  conflict?: boolean;
 }
 
 export interface Whitelist {
@@ -179,6 +219,7 @@ export interface DistillPreviewResponse {
   diff: string;
   targetPath: string;
   estimatedTokens: number;
+  previewHash: string;
 }
 
 export interface DistillApplyResponse {
@@ -194,6 +235,7 @@ export interface OkResponse {
 export interface ApproveResponse {
   ok: true;
   installedPath: string;
+  installedPaths?: string[];
 }
 
 export type ViewKey = 'skills' | 'quarantine' | 'audit' | 'canary' | 'distill';

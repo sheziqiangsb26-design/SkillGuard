@@ -6,27 +6,31 @@ import type {
   DistillAnalysis,
   DistillApplyResponse,
   DistillPreviewResponse,
-  DistillRuleCard,
+  DistillSelection,
+  DistillSources,
   OkResponse,
   OverviewResponse,
   QuarantineItem,
   RatingLevel,
   ScanReport,
   ScanTriggerResponse,
+  SkillLesson,
   WatcherStatusResponse,
   Whitelist,
 } from '../types';
 import {
   INITIAL_MOCK_AUDIT,
   INITIAL_MOCK_CANARY_HISTORY,
+  INITIAL_MOCK_LESSONS,
   INITIAL_MOCK_PROFILES,
   INITIAL_MOCK_QUARANTINE,
   INITIAL_MOCK_REPORTS,
   INITIAL_MOCK_WATCHER,
   INITIAL_MOCK_WHITELIST,
-  buildEightProbes,
+  buildEngineeringProbes,
   buildMockUnifiedDiff,
   createMockDistillAnalysis,
+  hash64,
   makeMockScanItem,
 } from './mockData';
 
@@ -45,6 +49,9 @@ export const API_PATHS = {
   canaryProfiles: '/api/canary/profiles',
   canaryRun: '/api/canary/run',
   analyze: '/api/distill/analyze',
+  lessons: '/api/lessons',
+  deleteLesson: '/api/lessons/:id',
+  fromLessons: '/api/distill/from-lessons',
   preview: '/api/distill/preview',
   apply: '/api/distill/apply',
   rollback: '/api/distill/rollback',
@@ -60,6 +67,7 @@ interface MockState {
   whitelist: Whitelist;
   canaryProfiles: CanaryProfile[];
   canaryHistory: CanaryRunResult[];
+  lessons: SkillLesson[];
   backups: Record<string, { targetPath: string; cardsCount: number }>;
 }
 
@@ -75,6 +83,7 @@ const mockState: MockState = {
   whitelist: structuredClone(INITIAL_MOCK_WHITELIST),
   canaryProfiles: structuredClone(INITIAL_MOCK_PROFILES),
   canaryHistory: structuredClone(INITIAL_MOCK_CANARY_HISTORY),
+  lessons: structuredClone(INITIAL_MOCK_LESSONS),
   backups: {},
 };
 
@@ -134,11 +143,11 @@ async function requestJson<T>(
   mockFallback: () => T | Promise<T>,
 ): Promise<T> {
   const fallback = () => { setUsingMock(true); return mockFallback(); };
-  if (currentMode === 'mock' || (init?.method === 'POST' && lastUsedMock)) {
+  const canFallback = init?.method === undefined || init.method === 'GET';
+  if (currentMode === 'mock' || (!canFallback && lastUsedMock)) {
     await new Promise((r) => setTimeout(r, 90));
     return fallback();
   }
-  const canFallback = init?.method !== 'POST';
   let response: Response;
   try {
     response = await fetch(path, {
@@ -206,6 +215,32 @@ export function inferHostLabel(report: ScanReport): string {
   return '本地';
 }
 
+function mockDistill(sources: DistillSources): DistillAnalysis {
+  const lessons = (sources.lessonIds ?? []).map(id => {
+    const lesson = mockState.lessons.find(item => item.id === id);
+    if (!lesson) throw new Error('当前范围内不存在该经验。');
+    return lesson;
+  });
+  if (!sources.quarantineId) return createMockDistillAnalysis(sources.skillDirs ?? [], lessons);
+  const item = mockState.quarantine.find(entry => entry.id === sources.quarantineId);
+  if (!item || item.status === 'purged') throw new Error('隔离项不存在。');
+  const report = item.kind === 'bundle'
+    ? item.subSkills?.find(sub => sub.subId === sources.subSkill)?.report : item.report;
+  if (!report || report.rating === 'danger' || report.hits.some(hit => hit.isRedline)) {
+    throw new Error('该隔离项当前无法蒸馏。');
+  }
+  return createMockDistillAnalysis([report.skillName], lessons);
+}
+
+function mockSelection({ targetPath, previewHash: _, ...sources }: DistillSelection) {
+  const analysis = mockDistill(sources);
+  const keep = analysis.cards.filter(card => card.bucket === 'keep' &&
+    (!sources.selectedRuleIds || sources.selectedRuleIds.includes(card.id)));
+  if (!keep.length) throw new Error('没有可保留的规则。');
+  const previewHash = hash64(JSON.stringify([targetPath, sources, analysis.sourceHash]));
+  return { targetPath, previewHash, keep, estimatedTokens: keep.reduce((sum, card) => sum + card.estimatedTokens, 0) };
+}
+
 export const apiClient = {
   getOverview(includeBuiltin = false): Promise<OverviewResponse> {
     const url = `${API_PATHS.overview}?includeBuiltin=${includeBuiltin ? 'true' : 'false'}`;
@@ -253,13 +288,29 @@ export const apiClient = {
     );
   },
 
-  approveQuarantine(payload: { id: string; targetDir: string; force?: boolean }): Promise<ApproveResponse> {
+  approveQuarantine(payload: { id: string; targetDir: string; force?: boolean; subSkills?: string[] }): Promise<ApproveResponse> {
     const path = API_PATHS.approve.replace(':id', encodeURIComponent(payload.id));
     return requestJson(
       path,
       { method: 'POST', body: JSON.stringify(payload) },
       () => {
         const target = mockState.quarantine.find((q) => q.id === payload.id);
+        if (!target || target.status !== 'quarantined') throw new Error('隔离项已处理或不存在。');
+        if (target.kind === 'bundle') {
+          const selected = (payload.subSkills ?? []).map(id => target.subSkills?.find(sub => sub.subId === id));
+          if (!selected.length || selected.some(sub => !sub || sub.status !== 'quarantined' ||
+              sub.report.rating === 'danger' || sub.report.hits.some(hit => hit.isRedline))) {
+            throw new Error('请选择可放行的子技能。');
+          }
+          const installedPaths = selected.map(sub => {
+            const installedPath = payload.targetDir.replace(/[\\/]$/, '') + '/' + sub!.name;
+            sub!.status = 'approved';
+            mockState.reports.unshift({ ...sub!.report, sourcePath: installedPath, quarantined: false, hostLabel: '本地' });
+            return installedPath;
+          });
+          if (target.subSkills?.every(sub => sub.status !== 'quarantined')) target.status = 'approved';
+          return { ok: true, installedPath: installedPaths[0], installedPaths };
+        }
         if (target) {
           if (target.report.rating === 'danger' && !payload.force) {
             throw new Error('危险项需二次确认强制放行');
@@ -353,13 +404,14 @@ export const apiClient = {
         const profile = mockState.canaryProfiles.find(row => row.name === options.profile);
         const label = profile?.model ?? options.modelLabel ?? 'mock-model';
         const gemini = profile?.provider === 'gemini';
-        const totalScore = gemini ? 88 : 100;
+        const totalScore = gemini ? 75 : 100;
         const result: CanaryRunResult = {
           runId: crypto.randomUUID(),
           timestamp: now.toISOString(),
           modelLabel: label,
           profileName: profile?.name,
           mode: 'api',
+          suiteVersion: '1.0.0',
           status: gemini ? 'drift' : 'normal',
           totalScore,
           avgTtftMs: gemini ? 575 : 635,
@@ -369,8 +421,8 @@ export const apiClient = {
           behaviorHash: (gemini ? 'b7' : 'a9').repeat(32),
           driftRate: gemini ? 1 / 3 : 0,
           ...(gemini ? {} : { systemFingerprint: 'fp_mock', fingerprintChanged: false }),
-          summary: '模型探针演示结果',
-          probeDetails: buildEightProbes(totalScore),
+          summary: gemini ? 'DRIFT · 本次工程题或响应表现有波动。' : 'PASS · 四道工程题全部通过。',
+          probeDetails: buildEngineeringProbes(totalScore / 25),
         };
         mockState.canaryHistory.unshift(result);
         return result;
@@ -378,38 +430,53 @@ export const apiClient = {
     );
   },
 
-  analyzeDistill(skillDirs: string[]): Promise<DistillAnalysis> {
+  listLessons(): Promise<SkillLesson[]> {
+    return requestJson(API_PATHS.lessons, undefined, () => structuredClone(mockState.lessons));
+  },
+
+  deleteLesson(id: string): Promise<OkResponse> {
+    return requestJson(API_PATHS.deleteLesson.replace(':id', encodeURIComponent(id)), { method: 'DELETE' }, () => {
+      mockState.lessons = mockState.lessons.filter(lesson => lesson.id !== id);
+      return { ok: true };
+    });
+  },
+
+  analyzeDistill(sources: DistillSources): Promise<DistillAnalysis> {
     return requestJson(
-      API_PATHS.analyze,
-      { method: 'POST', body: JSON.stringify({ skillDirs }) },
-      () => createMockDistillAnalysis(skillDirs),
+      sources.lessonIds?.length ? API_PATHS.fromLessons : API_PATHS.analyze,
+      { method: 'POST', body: JSON.stringify(sources) },
+      () => mockDistill(sources),
     );
   },
 
-  previewDistill(payload: { cards: DistillRuleCard[]; targetPath: string }): Promise<DistillPreviewResponse> {
+  previewDistill(payload: DistillSelection): Promise<DistillPreviewResponse> {
     return requestJson(
       API_PATHS.preview,
       { method: 'POST', body: JSON.stringify(payload) },
-      () => ({
-        diff: buildMockUnifiedDiff(payload.cards, payload.targetPath),
-        targetPath: payload.targetPath,
-        estimatedTokens: payload.cards.reduce((sum, c) => sum + c.estimatedTokens, 0),
-      }),
+      () => {
+        const { keep, ...preview } = mockSelection(payload);
+        return { ...preview, diff: buildMockUnifiedDiff(keep, payload.targetPath) };
+      },
     );
   },
 
-  applyDistill(payload: { cards: DistillRuleCard[]; targetPath: string }): Promise<DistillApplyResponse> {
+  applyDistill(payload: DistillSelection): Promise<DistillApplyResponse> {
     return requestJson(
       API_PATHS.apply,
       { method: 'POST', body: JSON.stringify(payload) },
       () => {
+        const { keep, previewHash } = mockSelection(payload);
+        if (payload.previewHash !== previewHash) throw new Error('来源或目标已变化，请重新预览。');
+        for (const lesson of mockState.lessons) {
+          if (payload.lessonIds?.includes(lesson.id)) lesson.status = 'promoted';
+        }
         const now = new Date();
         const pad = (n: number) => String(n).padStart(2, '0');
         const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
         const backupPath = `~/.skillguard/backups/${stamp}`;
         mockState.backups[backupPath] = {
           targetPath: payload.targetPath,
-          cardsCount: payload.cards.length,
+          cardsCount: keep.length,
         };
         return {
           ok: true,

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, parse, resolve, sep } from 'node:path';
@@ -10,6 +11,7 @@ export function getPaths() {
   return {
     home, audit, canary,
     quarantine: join(home, 'quarantine'),
+    lessons: join(home, 'lessons.jsonl'),
     backups: join(home, 'backups'),
     config: join(home, 'config.json'),
     trustRegistry: join(home, 'trust-registry.json'),
@@ -24,6 +26,10 @@ export interface DiscoveryOptions {
   home?: string;
   cwd?: string;
   extraDirs?: readonly string[];
+}
+
+export function dashboardScope(cwd: string) {
+  return createHash('sha256').update(JSON.stringify([pathKey(realpathSync.native(cwd)), pathKey(getPaths().home)])).digest('hex');
 }
 
 function optionalDirectory<T>(read: () => T): T | undefined {

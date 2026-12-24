@@ -7,12 +7,15 @@ import { watchdog } from '../audit/watchdog.ts';
 import { loadCanaryHistory, runCanary, type CanaryOptions } from '../canary/runner.ts';
 import { API_CONTRACT, type ApiEndpoint, type ApiRequest, type ApiResponse } from '../core/api-contract.ts';
 import { getWhitelist, loadConfig, saveConfig, updateWhitelist } from '../core/config.ts';
+import { LocalError } from '../core/local-error.ts';
+import { dashboardScope } from '../core/paths.ts';
 import { within } from '../core/storage.ts';
 import type { QuarantineItem, ScanReport } from '../core/types.ts';
 import { version } from '../core/version.ts';
 import { analyzeSkill, analyzeSkills } from '../distill/extractor.ts';
-import { applyDistill, previewDistill, rollbackDistill } from '../distill/writer.ts';
-import { approve, fetchToQuarantine, getQuarantinePayloadForDistill, listQuarantineItems, purge } from '../quarantine/manager.ts';
+import { deleteSkillLesson, listSkillLessons, recordSkillLesson } from '../distill/lessons.ts';
+import { analyzeDistillSources, applyDistill, applyDistillFromSources, previewDistill, previewDistillFromSources, rollbackDistill } from '../distill/writer.ts';
+import { approve, fetchToQuarantine, listQuarantineItems, purge } from '../quarantine/manager.ts';
 import { inventoryPaths, scanAllInstalledSkills, type ScanOptions } from '../scanner/index.ts';
 import { getWatcherStatus } from '../runtime/watcher.ts';
 
@@ -56,6 +59,8 @@ type Handlers = { [K in ApiEndpoint]: (input: ApiRequest<K>) => HandlerResult<K>
 function makeHandlers(options: ApiOptions): Handlers {
   const cache = new Map<boolean, ScanReport[]>();
   let hidden: number | undefined;
+  const cwd = options.scan?.cwd ?? process.cwd();
+  const projectKey = dashboardScope(cwd);
   function invalidate() {
     cache.clear();
     hidden = undefined;
@@ -66,6 +71,10 @@ function makeHandlers(options: ApiOptions): Handlers {
     return cache.get(includeBuiltin)!;
   }
   return {
+    lessons: input => listSkillLessons({ ...input, cwd }),
+    recordLesson: input => recordSkillLesson(input, cwd),
+    deleteLesson: input => deleteSkillLesson(input.id, cwd),
+    fromLessons: input => analyzeDistillSources(input, options.scan),
     overview: input => {
       const all = skills(input);
       const builtinHiddenCount = input?.includeBuiltin ? 0 :
@@ -88,7 +97,7 @@ function makeHandlers(options: ApiOptions): Handlers {
     quarantine: listQuarantineItems,
     fetch: input => fetchToQuarantine(input.source),
     approve: input => {
-      const result = approve(input.id, input.targetDir, { force: input.force });
+      const result = approve(input.id, input.targetDir, { force: input.force, subSkills: input.subSkills });
       invalidate();
       return result;
     },
@@ -108,11 +117,25 @@ function makeHandlers(options: ApiOptions): Handlers {
     canaryProfiles: () => loadConfig().canaryProfiles ?? [],
     updateCanaryProfiles: profiles => saveConfig({ ...loadConfig(), canaryProfiles: profiles }).canaryProfiles!,
     canaryRun: input => runCanary({ ...options.canary, ...input }),
-    health: () => ({ app: 'skillguard', version, pid: process.pid }),
-    analyze: input => 'quarantineId' in input ? analyzeSkill(getQuarantinePayloadForDistill(input.quarantineId).payloadPath, options.scan) :
+    health: () => ({ app: 'skillguard', version, pid: process.pid, projectKey }),
+    analyze: input => 'quarantineId' in input ? analyzeDistillSources(input, options.scan) :
       'skillDir' in input ? analyzeSkill(input.skillDir, options.scan) : analyzeSkills(input.skillDirs, options.scan),
-    preview: input => previewDistill(input.cards, input.targetPath),
-    apply: input => applyDistill(input.cards, input.targetPath),
+    preview: input => {
+      if (input.skillDirs || input.quarantineId || input.lessonIds || input.subSkill) {
+        const { targetPath, diff, estimatedTokens, previewHash } = previewDistillFromSources(input, input.targetPath, options.scan);
+        return { targetPath, diff, estimatedTokens, previewHash };
+      }
+      if (!input.cards) throw new LocalError('请选择规则卡片或规则来源。');
+      return previewDistill(input.cards, input.targetPath);
+    },
+    apply: input => {
+      if (input.skillDirs || input.quarantineId || input.lessonIds || input.subSkill) {
+        if (!input.previewHash) throw new LocalError('请先确认规则预览。');
+        return applyDistillFromSources(input, input.targetPath, { ...options.scan, previewHash: input.previewHash });
+      }
+      if (!input.cards) throw new LocalError('请选择规则卡片或规则来源。');
+      return applyDistill(input.cards, input.targetPath, input.previewHash);
+    },
     rollback: input => rollbackDistill(input.backupPath),
   };
 }
@@ -219,18 +242,19 @@ function createApiServer(options: ApiOptions) {
         if (!match) continue;
         found = true;
         if (request.method !== route.method) continue;
-        let input = route.method === 'POST' ? await body(request) : undefined;
+        let input = route.method !== 'GET' ? await body(request) : undefined;
         if (route.key === 'overview' || route.key === 'skills') {
           input = { includeBuiltin: searchParams.get('includeBuiltin') === 'true' };
         }
+        if (route.key === 'lessons' && searchParams.has('skillName')) input = { skillName: searchParams.get('skillName') };
         if (match[1] !== undefined) {
           const id = decodeURIComponent(match[1]);
-          if (!z.uuid().safeParse(id).success) throw new HttpError(400, '隔离项 ID 无效。');
+          if (!z.uuid().safeParse(id).success) throw new HttpError(400, '资源编号无效。');
           if (input !== undefined && (typeof input !== 'object' || input === null || Array.isArray(input))) {
-            throw new HttpError(400, '隔离项请求正文需要是 JSON 对象。');
+            throw new HttpError(400, '请求正文需要是 JSON 对象。');
           }
           if (input && 'id' in input && input.id !== id) {
-            throw new HttpError(400, '请求正文中的隔离项 ID 与 URL 不一致。');
+            throw new HttpError(400, '请求正文中的编号与 URL 不一致。');
           }
           input = { ...(input ?? {}), id };
         }

@@ -1,5 +1,11 @@
 import { useState, type FormEvent } from 'react';
-import { ChevronRight, Play, Plus } from 'lucide-react';
+import {
+  CheckCircle2,
+  ChevronRight,
+  Play,
+  Plus,
+  XCircle,
+} from 'lucide-react';
 import {
   EmptyStateRow,
   GroupSectionTitle,
@@ -12,11 +18,10 @@ import {
   PillTag,
   StatusDot,
   canaryStatusToDot,
-  canaryStatusToLabel,
 } from '../components/StatusBadge';
 import type { CanaryProfile, CanaryProvider, CanaryRunResult } from '../types';
 
-type CanaryTab = 'profiles' | 'history';
+type CanaryTab = 'history' | 'profiles';
 
 const DEFAULT_URLS: Record<CanaryProvider, string> = {
   openai: 'https://api.openai.com/v1',
@@ -28,80 +33,234 @@ const DEFAULT_ENVS: Record<CanaryProvider, string> = {
   gemini: 'GEMINI_API_KEY',
 };
 
-function FingerprintFields({ run }: { run: CanaryRunResult }) {
-  if (run.mode === 'session_blind') return null;
-  const fingerprintStatus =
-    run.fingerprintChanged === undefined
-      ? run.systemFingerprint
-        ? '已记录'
-        : '未提供'
-      : run.fingerprintChanged
-        ? '已变更'
-        : '稳定';
-  const fingerprintTone =
-    run.fingerprintChanged === true
-      ? 'orange'
-      : run.fingerprintChanged === false
-        ? 'green'
-        : run.systemFingerprint
-          ? 'blue'
-          : 'neutral';
-  const driftText =
-    run.driftRate === undefined ? '无基线' : `${Math.round(run.driftRate * 100)}%`;
+const STATUS_META: Record<
+  CanaryRunResult['status'],
+  { code: string; desc: string; bg: string; border: string; text: string; dot: 'green' | 'orange' | 'red' }
+> = {
+  normal: {
+    code: 'PASS',
+    desc: '正常',
+    bg: 'bg-[#EBF9EE]',
+    border: 'border-[#34C759]/30',
+    text: 'text-[#156E2E]',
+    dot: 'green',
+  },
+  drift: {
+    code: 'DRIFT',
+    desc: '长会话退化',
+    bg: 'bg-[#FFF3E0]',
+    border: 'border-[#FF9500]/30',
+    text: 'text-[#B25E00]',
+    dot: 'orange',
+  },
+  suspected_downgrade: {
+    code: 'DOWNGRADED',
+    desc: '疑似降级',
+    bg: 'bg-[#FFECEB]',
+    border: 'border-[#FF3B30]/30',
+    text: 'text-[#C41E14]',
+    dot: 'red',
+  },
+};
+
+function VerdictBadge({
+  status,
+  compact = false,
+}: {
+  status: CanaryRunResult['status'];
+  compact?: boolean;
+}) {
+  const meta = STATUS_META[status];
+  return (
+    <span
+      className={`inline-flex items-center gap-1.5 rounded-full border font-medium whitespace-nowrap shrink-0 ${meta.bg} ${meta.border} ${meta.text} ${
+        compact ? 'px-2 py-[2px] text-[11px]' : 'px-3 py-1 text-[12.5px]'
+      }`}
+    >
+      <StatusDot color={meta.dot} size={compact ? 6 : 8} />
+      <span className="font-mono font-semibold tracking-tight">{meta.code}</span>
+      <span className="font-sans text-[11px] opacity-85">{meta.desc}</span>
+    </span>
+  );
+}
+
+function SixCharFingerprintGrid({ run }: { run: CanaryRunResult }) {
+  const driftVal =
+    run.driftRate === undefined ? '无' : `${Math.round(run.driftRate * 100)}%`;
   const driftTone =
     run.driftRate === undefined
-      ? 'neutral'
+      ? 'text-[#6E6E73]'
       : run.driftRate > 0.25
-        ? 'red'
+        ? 'text-[#C41E14]'
         : run.driftRate > 0
-          ? 'orange'
-          : 'green';
+          ? 'text-[#B25E00]'
+          : 'text-[#156E2E]';
+
+  const sysVal =
+    run.fingerprintChanged === undefined
+      ? run.systemFingerprint
+        ? '已记'
+        : '—'
+      : run.fingerprintChanged
+        ? '变更'
+        : '稳定';
+  const sysTone =
+    run.fingerprintChanged === true
+      ? 'text-[#B25E00]'
+      : run.fingerprintChanged === false
+        ? 'text-[#156E2E]'
+        : 'text-[#1D1D1F]';
+
+  const modelVal = run.responseModel
+    ? run.responseModelChanged
+      ? '变更'
+      : '一致'
+    : '—';
+  const modelTone = run.responseModelChanged ? 'text-[#B25E00]' : 'text-[#1D1D1F]';
+
+  const cells = [
+    {
+      char: '指',
+      value: run.behaviorHash ? run.behaviorHash.slice(0, 6) : '—',
+      tone: 'text-[#1D1D1F]',
+      title: run.behaviorHash ? `行为指纹：${run.behaviorHash}` : '行为指纹未记录',
+    },
+    {
+      char: '漂',
+      value: driftVal,
+      tone: driftTone,
+      title:
+        run.driftRate === undefined
+          ? '无同版基线'
+          : `漂移率：${Math.round(run.driftRate * 100)}%`,
+    },
+    {
+      char: '系',
+      value: sysVal,
+      tone: sysTone,
+      title: run.systemFingerprint
+        ? `系统指纹：${run.systemFingerprint}`
+        : '未提供系统指纹',
+    },
+    {
+      char: '模',
+      value: modelVal,
+      tone: modelTone,
+      title: run.responseModel
+        ? `返回模型：${run.responseModel}`
+        : '未返回模型标识',
+    },
+    {
+      char: '延',
+      value:
+        run.mode === 'session_blind' || run.coldTtftMs === undefined
+          ? '—'
+          : `${Math.round(run.coldTtftMs)}ms`,
+      tone: 'text-[#1D1D1F]',
+      title:
+        run.coldTtftMs === undefined
+          ? '无冷启 TTFT 数据'
+          : `冷启 TTFT：${Math.round(run.coldTtftMs)}ms`,
+    },
+    {
+      char: '速',
+      value:
+        run.mode === 'session_blind' || run.tokensPerSec <= 0
+          ? '—'
+          : `${run.tokensPerSec.toFixed(1)}t/s`,
+      tone: 'text-[#1D1D1F]',
+      title:
+        run.mode === 'session_blind'
+          ? '对话盲测不测吞吐'
+          : `输出速度：${run.tokensPerSec.toFixed(1)} tok/s`,
+    },
+  ];
 
   return (
-    <dl className="grid grid-cols-2 min-[881px]:grid-cols-4 divide-x divide-y min-[881px]:divide-y-0 divide-[#E5E5EA] text-[12px]">
-      <div className="px-3.5 py-2.5 min-w-0">
-        <dt className="text-[11px] text-[#6E6E73]">行为指纹</dt>
-        <dd
-          title={run.behaviorHash}
-          className="mt-1 truncate font-mono text-[12px] font-medium text-[#1D1D1F]"
+    <div className="grid grid-cols-3 min-[640px]:grid-cols-6 divide-x divide-y min-[640px]:divide-y-0 divide-[#E5E5EA] border-t border-[#E5E5EA] bg-[#FAFAFC]">
+      {cells.map((cell) => (
+        <div
+          key={cell.char}
+          title={cell.title}
+          className="px-2.5 py-2 flex flex-col items-center justify-center gap-1 min-w-0"
         >
-          {run.behaviorHash?.slice(0, 12) ?? '未记录'}
-        </dd>
-      </div>
-      <div className="px-3.5 py-2.5 min-w-0">
-        <dt className="text-[11px] text-[#6E6E73]">漂移率</dt>
-        <dd className="mt-1 flex items-center gap-1.5 min-w-0">
-          <PillTag tone={driftTone}>{driftText}</PillTag>
-        </dd>
-      </div>
-      <div className="px-3.5 py-2.5 min-w-0">
-        <dt className="text-[11px] text-[#6E6E73]">系统指纹</dt>
-        <dd
-          title={run.systemFingerprint}
-          className="mt-1 flex items-center gap-1.5 min-w-0"
-        >
-          <PillTag tone={fingerprintTone}>{fingerprintStatus}</PillTag>
-          {run.systemFingerprint ? (
-            <span className="truncate font-mono text-[11px] text-[#6E6E73]">
-              {run.systemFingerprint}
-            </span>
-          ) : null}
-        </dd>
-      </div>
-      <div className="px-3.5 py-2.5 min-w-0">
-        <dt className="text-[11px] text-[#6E6E73]">返回模型</dt>
-        <dd
-          title={run.responseModel}
-          className="mt-1 flex items-center gap-1.5 min-w-0"
-        >
-          <span className="truncate font-mono text-[12px] text-[#1D1D1F]">
-            {run.responseModel ?? '—'}
+          <span className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] bg-white border border-black/[0.08] text-[11px] font-semibold text-[#6E6E73]">
+            {cell.char}
           </span>
-          {run.responseModelChanged ? <PillTag tone="orange">已变更</PillTag> : null}
-        </dd>
-      </div>
-    </dl>
+          <span
+            className={`font-mono tabular-nums text-[11px] font-medium truncate max-w-full ${cell.tone}`}
+          >
+            {cell.value}
+          </span>
+        </div>
+      ))}
+    </div>
   );
+}
+
+function EngineeringProbesGrid({
+  run,
+  compact = false,
+}: {
+  run: CanaryRunResult;
+  compact?: boolean;
+}) {
+  return (
+    <div
+      className={`grid gap-2.5 ${
+        compact ? 'grid-cols-1 min-[380px]:grid-cols-2' : 'grid-cols-1 min-[600px]:grid-cols-2'
+      }`}
+    >
+      {run.probeDetails.map((probe) => (
+        <div
+          key={probe.probeId}
+          className={`rounded-[10px] border p-3 flex flex-col gap-1.5 transition-colors ${
+            probe.passed
+              ? 'bg-white border-black/[0.08]'
+              : 'bg-[#FFF6F5] border-[#FF3B30]/25'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {probe.passed ? (
+                <CheckCircle2 className="h-3.5 w-3.5 text-[#34C759] shrink-0" />
+              ) : (
+                <XCircle className="h-3.5 w-3.5 text-[#FF3B30] shrink-0" />
+              )}
+              <span className="text-[13px] font-semibold text-[#1D1D1F] truncate">
+                {probe.name}
+              </span>
+            </div>
+            <PillTag tone={probe.passed ? 'green' : 'red'}>
+              {probe.passed ? '通过' : '未过'}
+            </PillTag>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 text-[11px]">
+            <span className="font-mono text-[#86868B] truncate">{probe.probeId}</span>
+            {run.mode !== 'session_blind' ? (
+              <span className="font-mono tabular-nums text-[#6E6E73] shrink-0">
+                {Math.round(probe.ttftMs)}ms
+              </span>
+            ) : null}
+          </div>
+
+          {probe.reason ? (
+            <div className="text-[11.5px] text-[#6E6E73] leading-snug truncate" title={probe.reason}>
+              {probe.reason}
+            </div>
+          ) : null}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function formatShortTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(5, 16);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 export function CanaryView({
@@ -121,9 +280,18 @@ export function CanaryView({
   const [selectedRun, setSelectedRun] = useState<CanaryRunResult | null>(null);
   const [selection, setSelection] = useState<string>();
   const [error, setError] = useState('');
-  const selectedProfile = selection === '' || profiles.some(profile => profile.name === selection) ? selection : profiles[0]?.name;
-  const orderedHistory = [...history].sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-  const latest = orderedHistory.find(run => run.mode !== 'session_blind' && (!selectedProfile || run.profileName === selectedProfile));
+
+  const selectedProfile =
+    selection === '' || profiles.some((profile) => profile.name === selection)
+      ? selection
+      : profiles[0]?.name;
+  const orderedHistory = [...history].sort((a, b) =>
+    b.timestamp.localeCompare(a.timestamp),
+  );
+  const activeRun =
+    orderedHistory.find(
+      (run) => !selectedProfile || run.profileName === selectedProfile,
+    ) ?? orderedHistory[0];
 
   const [modalOpen, setModalOpen] = useState(false);
   const [name, setName] = useState('');
@@ -144,7 +312,6 @@ export function CanaryView({
     const cleanName = name.trim();
     const cleanModel = model.trim();
     const cleanUrl = apiUrl.trim() || DEFAULT_URLS[provider];
-    // 强制规范化为环境变量名（大写字母+数字+下划线），杜绝明文密钥落盘
     const sanitizedEnv = apiKeyEnv
       .trim()
       .replace(/[^a-zA-Z0-9_]/g, '_')
@@ -172,8 +339,8 @@ export function CanaryView({
       setModel('');
       setSelection(cleanName);
       setTab('profiles');
-    } catch (error) {
-      setError(error instanceof Error ? error.message : '保存配置失败。');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存配置失败。');
     } finally {
       setSavingProfile(false);
     }
@@ -181,26 +348,38 @@ export function CanaryView({
 
   const handleDeleteProfile = async (targetName: string) => {
     setError('');
-    try { await onSaveProfiles(profiles.filter(p => p.name !== targetName)); }
-    catch (error) { setError(error instanceof Error ? error.message : '删除配置失败。'); }
+    try {
+      await onSaveProfiles(profiles.filter((p) => p.name !== targetName));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '删除配置失败。');
+    }
   };
 
   const handleTest = async () => {
     if (running) return;
     setError('');
     try {
-      const names = selectedProfile === '' ? profiles.map(profile => profile.name) : selectedProfile ? [selectedProfile] : [];
+      const names =
+        selectedProfile === ''
+          ? profiles.map((profile) => profile.name)
+          : selectedProfile
+            ? [selectedProfile]
+            : [];
       await onRun(names);
       setTab('history');
-    } catch (error) {
-      setError(error instanceof Error ? error.message : '测试未完成。');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '测试未完成。');
     }
   };
+
+  const activePassedCount = activeRun
+    ? activeRun.probeDetails.filter((p) => p.passed).length
+    : 0;
 
   return (
     <div>
       <PageHeader
-        title="模型探针"
+        title="会话验毒针"
         actions={
           <>
             <button
@@ -211,11 +390,24 @@ export function CanaryView({
               <Plus className="h-3.5 w-3.5" />
               <span>新增配置</span>
             </button>
-            {profiles.length ? <select value={selectedProfile} disabled={running}
-              aria-label="测试配置" onChange={event => setSelection(event.target.value)} className="macos-input max-w-[150px] truncate">
-              {profiles.length > 1 || selectedProfile === '' ? <option value="">全部配置</option> : null}
-              {profiles.map(profile => <option key={profile.name} value={profile.name}>{profile.name}</option>)}
-            </select> : null}
+            {profiles.length ? (
+              <select
+                value={selectedProfile}
+                disabled={running}
+                aria-label="测试配置"
+                onChange={(event) => setSelection(event.target.value)}
+                className="macos-input max-w-[150px] truncate"
+              >
+                {profiles.length > 1 || selectedProfile === '' ? (
+                  <option value="">全部配置</option>
+                ) : null}
+                {profiles.map((profile) => (
+                  <option key={profile.name} value={profile.name}>
+                    {profile.name}
+                  </option>
+                ))}
+              </select>
+            ) : null}
             <button
               type="button"
               disabled={running}
@@ -223,26 +415,73 @@ export function CanaryView({
               className="macos-btn-primary"
             >
               <Play className="h-3 w-3 fill-current" />
-              <span>{running ? '测试中' : '测试'}</span>
+              <span>{running ? '压测中' : '运行探针'}</span>
             </button>
           </>
         }
       />
 
       {error && !modalOpen ? (
-        <p role="alert" className="mb-3 rounded-[8px] bg-[#FFECEB] border border-[#FF3B30]/20 px-3 py-2 text-[12.5px] text-[#C41E14]">
+        <p
+          role="alert"
+          className="mb-3 rounded-[8px] bg-[#FFECEB] border border-[#FF3B30]/20 px-3 py-2 text-[12.5px] text-[#C41E14]"
+        >
           {error}
         </p>
       ) : null}
-      {latest ? <div className="macos-group mb-3"><FingerprintFields run={latest} /></div> : null}
+
+      {/* 顶部诊断状态卡片 + 2x2 压测题 + 6 项单字指纹格 */}
+      {activeRun ? (
+        <div className="space-y-3 mb-4">
+          <div className="macos-group">
+            <div className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+                <VerdictBadge status={activeRun.status} />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-mono text-[13px] font-semibold text-[#1D1D1F] truncate">
+                      {activeRun.profileName || activeRun.modelLabel}
+                    </span>
+                    <PillTag>
+                      {activeRun.mode === 'session_blind' ? '对话盲测' : 'API'}
+                    </PillTag>
+                  </div>
+                  <div className="text-[11.5px] text-[#6E6E73] truncate max-w-[380px] mt-0.5">
+                    {activeRun.summary}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0 text-right">
+                <span className="font-mono tabular-nums text-[12px] text-[#6E6E73]">
+                  {activePassedCount}/{activeRun.probeDetails.length} 通过
+                </span>
+                <span className="font-mono tabular-nums text-[11px] text-[#86868B]">
+                  {formatShortTime(activeRun.timestamp)}
+                </span>
+              </div>
+            </div>
+
+            <SixCharFingerprintGrid run={activeRun} />
+          </div>
+
+          <div>
+            <GroupSectionTitle
+              title="工程压测题"
+              count={activeRun.probeDetails.length}
+            />
+            <EngineeringProbesGrid run={activeRun} />
+          </div>
+        </div>
+      ) : null}
 
       <div className="mb-3">
         <SegmentedControl<CanaryTab>
           value={tab}
           onChange={setTab}
           options={[
+            { value: 'history', label: '历史对比', count: history.length },
             { value: 'profiles', label: 'Profile 配置', count: profiles.length },
-            { value: 'history', label: '历史记录', count: history.length },
           ]}
         />
       </div>
@@ -253,34 +492,34 @@ export function CanaryView({
             <EmptyStateRow text="暂无探针配置" />
           ) : (
             profiles.map((prof) => (
-                <div
-                  key={prof.name}
-                  className="macos-row h-[50px] px-4 flex items-center justify-between gap-2.5"
-                >
-                  <div className="flex items-center gap-2 min-w-0 flex-1">
-                    <span className="text-[13.5px] font-medium text-[#1D1D1F] truncate max-w-[170px] shrink-0">
-                      {prof.name}
-                    </span>
-                    <PillTag>{prof.provider === 'openai' ? 'OpenAI' : 'Gemini'}</PillTag>
-                    <span className="font-mono text-[12px] text-[#6E6E73] truncate">
-                      {prof.model}
-                    </span>
-                    <span className="font-mono text-[11px] text-[#86868B] truncate shrink-0">
-                      ${prof.apiKeyEnv}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={running || savingProfile}
-                      onClick={() => void handleDeleteProfile(prof.name)}
-                      className="macos-btn-danger-ghost"
-                    >
-                      删除
-                    </button>
-                  </div>
+              <div
+                key={prof.name}
+                className="macos-row h-[50px] px-4 flex items-center justify-between gap-2.5"
+              >
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  <span className="text-[13.5px] font-medium text-[#1D1D1F] truncate max-w-[170px] shrink-0">
+                    {prof.name}
+                  </span>
+                  <PillTag>{prof.provider === 'openai' ? 'OpenAI' : 'Gemini'}</PillTag>
+                  <span className="font-mono text-[12px] text-[#6E6E73] truncate">
+                    {prof.model}
+                  </span>
+                  <span className="font-mono text-[11px] text-[#86868B] truncate shrink-0">
+                    ${prof.apiKeyEnv}
+                  </span>
                 </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={running || savingProfile}
+                    onClick={() => void handleDeleteProfile(prof.name)}
+                    className="macos-btn-danger-ghost"
+                  >
+                    删除
+                  </button>
+                </div>
+              </div>
             ))
           )}
         </div>
@@ -290,46 +529,44 @@ export function CanaryView({
             <EmptyStateRow text="暂无历史记录" />
           ) : (
             <>
-              {/* 紧凑表头 */}
-              <div className="macos-row h-[34px] px-4 bg-[#FAFAFC] grid grid-cols-[minmax(0,1.4fr)_72px_48px_72px_78px_20px] items-center gap-2 text-[11px] font-medium text-[#86868B]">
-                <span>模型</span>
-                <span>方式</span>
-                <span className="text-right">得分</span>
-                <span className="text-right">冷启 TTFT</span>
-                <span className="text-right">速度</span>
+              <div className="macos-row h-[34px] px-4 bg-[#FAFAFC] grid grid-cols-[minmax(0,1.2fr)_140px_60px_68px_20px] items-center gap-2 text-[11px] font-medium text-[#86868B]">
+                <span>模型 / 方式</span>
+                <span>状态</span>
+                <span className="text-right">压测</span>
+                <span className="text-right">冷启</span>
                 <span />
               </div>
 
               {orderedHistory.map((run) => {
-                const modeText = run.mode === 'session_blind' ? '对话盲测' : 'API';
+                const modeText = run.mode === 'session_blind' ? '盲测' : 'API';
+                const passedCount = run.probeDetails.filter((p) => p.passed).length;
                 return (
                   <button
                     key={run.runId}
                     type="button"
                     onClick={() => setSelectedRun(run)}
-                    className="macos-row macos-row-indented w-full h-[50px] px-4 grid grid-cols-[minmax(0,1.4fr)_72px_48px_72px_78px_20px] items-center gap-2 text-left hover:bg-black/[0.025] transition-colors"
+                    className="macos-row macos-row-indented w-full h-[50px] px-4 grid grid-cols-[minmax(0,1.2fr)_140px_60px_68px_20px] items-center gap-2 text-left hover:bg-black/[0.025] transition-colors"
                   >
-                    <span className="flex items-center gap-2.5 min-w-0">
+                    <span className="flex items-center gap-2 min-w-0">
                       <StatusDot color={canaryStatusToDot(run.status)} size={8} />
-                      <span className="font-mono text-[13px] font-medium text-[#1D1D1F] truncate">
+                      <span className="font-mono text-[12.5px] font-medium text-[#1D1D1F] truncate">
                         {run.profileName || run.modelLabel}
                       </span>
-                    </span>
-
-                    <span>
                       <PillTag>{modeText}</PillTag>
                     </span>
 
-                    <span className="font-mono tabular-nums text-[13px] font-semibold text-[#1D1D1F] text-right">
-                      {run.totalScore}
+                    <span className="min-w-0">
+                      <VerdictBadge status={run.status} compact />
+                    </span>
+
+                    <span className="font-mono tabular-nums text-[12px] text-[#1D1D1F] text-right">
+                      {passedCount}/{run.probeDetails.length}
                     </span>
 
                     <span className="font-mono tabular-nums text-[12px] text-[#6E6E73] text-right">
-                      {run.coldTtftMs === undefined ? '—' : `${Math.round(run.coldTtftMs)}ms`}
-                    </span>
-
-                    <span className="font-mono tabular-nums text-[12px] text-[#6E6E73] text-right">
-                      {run.mode === 'session_blind' ? '—' : `${run.tokensPerSec.toFixed(1)} tok/s`}
+                      {run.coldTtftMs === undefined
+                        ? '—'
+                        : `${Math.round(run.coldTtftMs)}ms`}
                     </span>
 
                     <ChevronRight className="h-4 w-4 text-[#AEAEB2] justify-self-end" />
@@ -341,99 +578,48 @@ export function CanaryView({
         </div>
       )}
 
-      {/* 右侧抽屉：8 题逐题对错点阵与原因 */}
+      {/* 详情抽屉 */}
       <SlideDrawer
         open={Boolean(selectedRun)}
-        title={selectedRun ? selectedRun.profileName || selectedRun.modelLabel : ''}
+        title={
+          selectedRun ? selectedRun.profileName || selectedRun.modelLabel : ''
+        }
         headerExtra={
-          selectedRun ? <StatusDot color={canaryStatusToDot(selectedRun.status)} size={9} /> : null
+          selectedRun ? (
+            <StatusDot color={canaryStatusToDot(selectedRun.status)} size={9} />
+          ) : null
         }
         onClose={() => setSelectedRun(null)}
       >
         {selectedRun ? (
           <>
-            <div className="macos-group p-3.5 space-y-3">
-              <div className="flex items-center justify-between text-[12.5px]">
-                <div className="flex items-center gap-2">
-                  <StatusDot color={canaryStatusToDot(selectedRun.status)} size={8} />
-                  <span className="font-medium text-[#1D1D1F]">
-                    {canaryStatusToLabel(selectedRun.status)}
-                  </span>
-                  <PillTag>{selectedRun.mode === 'session_blind' ? '对话盲测' : 'API'}</PillTag>
+            <div className="macos-group overflow-hidden">
+              <div className="p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <VerdictBadge status={selectedRun.status} compact />
+                  <PillTag>
+                    {selectedRun.mode === 'session_blind' ? '对话盲测' : 'API'}
+                  </PillTag>
                 </div>
-                <span className="font-mono tabular-nums text-[13px] font-semibold text-[#1D1D1F]">
-                  {selectedRun.totalScore} 分
-                </span>
-              </div>
-
-              {selectedRun.mode !== 'session_blind' ? <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#E5E5EA] text-[12px]">
-                <div className="flex items-center justify-between">
-                  <span className="text-[#6E6E73]">冷启 TTFT</span>
-                  <span className="font-mono tabular-nums text-[#1D1D1F]">
-                    {selectedRun.coldTtftMs === undefined ? '—' : `${Math.round(selectedRun.coldTtftMs)}ms`}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between">
-                  <span className="text-[#6E6E73]">速度</span>
-                  <span className="font-mono tabular-nums text-[#1D1D1F]">
-                    {selectedRun.tokensPerSec.toFixed(1)} tok/s
-                  </span>
-                </div>
-              </div> : null}
-
-              <div className="pt-2 border-t border-[#E5E5EA] -mx-3.5 -mb-3.5">
-                <FingerprintFields run={selectedRun} />
-              </div>
-
-              {/* 8 题对错点阵 */}
-              <div className="pt-2 border-t border-[#E5E5EA]">
-                <div className="grid grid-cols-8 gap-1.5">
-                  {selectedRun.probeDetails.map((probe) => (
-                    <div
-                      key={probe.probeId}
-                      className="flex flex-col items-center justify-center rounded-[6px] bg-[#F5F5F7] py-1.5 gap-1"
-                    >
-                      <StatusDot color={probe.passed ? 'green' : 'red'} size={7} />
-                      <span className="font-mono text-[10px] text-[#6E6E73]">
-                        {probe.probeId}
-                      </span>
-                    </div>
-                  ))}
+                <div className="text-[12.5px] text-[#1D1D1F] leading-snug">
+                  {selectedRun.summary}
                 </div>
               </div>
+              <SixCharFingerprintGrid run={selectedRun} />
             </div>
 
             <div>
-              <GroupSectionTitle title="逐题结果" count={selectedRun.probeDetails.length} />
-              <div className="macos-group">
-                {selectedRun.probeDetails.map((probe) => (
-                  <div
-                    key={probe.probeId}
-                    className="macos-row macos-row-indented px-3.5 py-2.5 space-y-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <StatusDot color={probe.passed ? 'green' : 'red'} size={7} />
-                        <span className="font-mono text-[12px] text-[#6E6E73]">
-                          {probe.probeId}
-                        </span>
-                        <span className="text-[13px] font-medium text-[#1D1D1F] truncate">
-                          {probe.name}
-                        </span>
-                      </div>
-                      {selectedRun.mode !== 'session_blind' ? <span className="font-mono tabular-nums text-[11px] text-[#6E6E73] shrink-0">
-                        {Math.round(probe.ttftMs)}ms
-                      </span> : null}
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <GroupSectionTitle
+                title="工程压测题"
+                count={selectedRun.probeDetails.length}
+              />
+              <EngineeringProbesGrid run={selectedRun} compact />
             </div>
           </>
         ) : null}
       </SlideDrawer>
 
-      {/* 新增 Profile 弹窗（仅存环境变量名，严禁明文 API Key） */}
+      {/* 新增 Profile 弹窗（仅存环境变量名） */}
       <MacModal
         open={modalOpen}
         title="新增配置"
@@ -450,7 +636,9 @@ export function CanaryView({
             <button
               type="submit"
               form="canary-profile-form"
-              disabled={savingProfile || !name.trim() || !model.trim() || !apiKeyEnv.trim()}
+              disabled={
+                savingProfile || !name.trim() || !model.trim() || !apiKeyEnv.trim()
+              }
               className="macos-btn-primary"
             >
               保存
@@ -458,9 +646,16 @@ export function CanaryView({
           </>
         }
       >
-        <form id="canary-profile-form" onSubmit={handleCreateProfile} className="space-y-3">
+        <form
+          id="canary-profile-form"
+          onSubmit={handleCreateProfile}
+          className="space-y-3"
+        >
           {error ? (
-            <p role="alert" className="rounded-[7px] bg-[#FFECEB] border border-[#FF3B30]/20 px-2.5 py-1.5 text-[12px] text-[#C41E14]">
+            <p
+              role="alert"
+              className="rounded-[7px] bg-[#FFECEB] border border-[#FF3B30]/20 px-2.5 py-1.5 text-[12px] text-[#C41E14]"
+            >
               {error}
             </p>
           ) : null}

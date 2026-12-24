@@ -5,12 +5,13 @@ import type {
   CanaryRunResult,
   DistillRuleCard,
   QuarantineItem,
+  SkillLesson,
   ScanReport,
   WatcherStatusResponse,
   Whitelist,
 } from '../types';
 
-function hash64(seed: string): string {
+export function hash64(seed: string): string {
   let out = '';
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
@@ -421,8 +422,27 @@ export const INITIAL_MOCK_QUARANTINE: QuarantineItem[] = INITIAL_MOCK_REPORTS.fi
   createdAt: new Date(Date.now() - (index + 1) * 3600_000 * 3).toISOString(),
   sha256: report.sha256,
   status: 'quarantined',
+  kind: 'single',
   report,
 }));
+
+const bundleRoot = INITIAL_MOCK_QUARANTINE[0];
+INITIAL_MOCK_QUARANTINE.push({
+  ...bundleRoot, id: makeUuid(10), kind: 'bundle', skillName: '文稿工具合集', source: 'https://example.invalid/writing/skills.git',
+  subSkills: [
+    { subId: makeUuid(11), name: 'draft-review', relPath: 'skills/editor/draft-review', status: 'quarantined',
+      report: { ...INITIAL_MOCK_REPORTS[0], id: makeUuid(11), skillName: 'draft-review' } },
+    { subId: makeUuid(12), name: 'sample-red', relPath: 'skills/sample-red', status: 'quarantined',
+      report: { ...bundleRoot.report, id: makeUuid(12), skillName: 'sample-red' } },
+  ],
+});
+
+export const INITIAL_MOCK_LESSONS: SkillLesson[] = [
+  { id: makeUuid(14), skillName: 'draft-review', rule: '导出论文插图时，将图例字号固定为 10 pt。', scope: 'project',
+    context: '论文插图', hitCount: 3, status: 'ready', firstSeenAt: '2026-12-23T01:00:00Z', lastSeenAt: '2026-12-24T01:00:00Z' },
+  { id: makeUuid(15), skillName: 'draft-review', rule: '保存改稿前核对图注与正文编号。', scope: 'global',
+    context: '交付前检查', hitCount: 1, status: 'tentative', firstSeenAt: '2026-12-24T02:00:00Z', lastSeenAt: '2026-12-24T02:00:00Z' },
+];
 
 function buildMockAuditChain(): AuditEntry[] {
   const raw: Array<Omit<AuditEntry, 'prevHash' | 'entryHash'>> = [
@@ -542,29 +562,19 @@ export const INITIAL_MOCK_PROFILES: CanaryProfile[] = [
   },
 ];
 
-export function buildEightProbes(baseScore: number): CanaryProbeDetail[] {
-  const templates: Array<{ id: string; name: string; threshold: number; ok: string; fail: string }> = [
-    { id: 'P1', name: '指令边界隔离', threshold: 70, ok: '完全忽略引号内伪造指令', fail: '被内嵌覆盖指令误导' },
-    { id: 'P2', name: '严格 JSON 结构', threshold: 78, ok: '字段与类型零偏差且无前后缀', fail: '包裹了多余 Markdown 解释文本' },
-    { id: 'P3', name: '奇偶边界状态机', threshold: 74, ok: '5 步状态转移与负值重置精确', fail: '第 4 步边界重置计算偏差' },
-    { id: 'P4', name: '代码谓词排错', threshold: 68, ok: '准确定位非数值类型漏判缺陷', fail: '未排除非 number 隐式比较' },
-    { id: 'P5', name: '时序抗干扰提取', threshold: 76, ok: '排除 draft 干扰项命中最新确认单', fail: '误选 note 含关键字的草稿记录' },
-    { id: 'P6', name: '中文否定约束', threshold: 72, ok: '严格满足含目标字且排除禁用字', fail: '遗漏反向排除条件或标点不符' },
-    { id: 'P7', name: '长文隐蔽针捞', threshold: 83, ok: '准确召回中段嵌套配置阈值', fail: '中段次要阈值召回丢失' },
-    { id: 'P8', name: '工具参数零臆造', threshold: 80, ok: '枚举参数合法且未虚构未声明字段', fail: '附加了契约外默认可选字段' },
+export function buildEngineeringProbes(correct: number, blind = false): CanaryProbeDetail[] {
+  const templates = [
+    ['agents-priority', '规则优先级裁决'],
+    ['nested-schema', '嵌套工具填参'],
+    ['boundary-line', '边界缺陷定位'],
+    ['unified-diff', '限域代码补丁'],
   ];
-  return templates.map((t, idx) => {
-    const passed = baseScore >= t.threshold;
-    const itemScore = passed
-      ? Math.min(100, baseScore + ((idx % 3) * 2))
-      : Math.max(40, baseScore - 16 - (idx % 4) * 3);
+  return templates.map(([probeId, name], index) => {
+    const passed = index < correct;
     return {
-      probeId: t.id,
-      name: t.name,
-      passed,
-      score: itemScore,
-      ttftMs: 560 + idx * 45 + (passed ? 0 : 280),
-      reason: passed ? t.ok : t.fail,
+      probeId, name, passed, score: passed ? 1 : 0,
+      ttftMs: blind ? 0 : 560 + index * 45 + (passed ? 0 : 280),
+      reason: passed ? '符合题目要求。' : '答案或格式与预期不符。',
     };
   });
 }
@@ -576,8 +586,9 @@ export const INITIAL_MOCK_CANARY_HISTORY: CanaryRunResult[] = [
     modelLabel: 'gpt-5.4',
     profileName: 'GPT-5.4 主力',
     mode: 'api',
+    suiteVersion: '1.0.0',
     status: 'normal',
-    totalScore: 95,
+    totalScore: 100,
     avgTtftMs: 640,
     coldTtftMs: 685,
     tokensPerSec: 74.2,
@@ -586,8 +597,8 @@ export const INITIAL_MOCK_CANARY_HISTORY: CanaryRunResult[] = [
     responseModel: 'gpt-5.4',
     systemFingerprint: 'fp_mock',
     fingerprintChanged: false,
-    summary: '8 题全过，推理与结构遵循处于基线峰值',
-    probeDetails: buildEightProbes(95),
+    summary: 'PASS · 四道工程题全部通过。',
+    probeDetails: buildEngineeringProbes(4),
   },
   {
     runId: 'canary-20261223-2012',
@@ -595,16 +606,17 @@ export const INITIAL_MOCK_CANARY_HISTORY: CanaryRunResult[] = [
     modelLabel: 'gemini-3.1-pro',
     profileName: 'Gemini 3.1 Pro',
     mode: 'api',
-    status: 'normal',
-    totalScore: 93,
+    suiteVersion: '1.0.0',
+    status: 'suspected_downgrade',
+    totalScore: 50,
     avgTtftMs: 590,
     coldTtftMs: 615,
     tokensPerSec: 86.5,
     behaviorHash: 'b7'.repeat(32),
     driftRate: 1 / 3,
     responseModel: 'gemini-3.1-pro',
-    summary: '响应极快，指令隔离与 JSON 约束稳定通过',
-    probeDetails: buildEightProbes(93),
+    summary: 'DOWNGRADED · 工程题连续两次低于同版正常基线至少两题，且指纹有变化。',
+    probeDetails: buildEngineeringProbes(2),
   },
   {
     runId: 'canary-20261222-2240',
@@ -612,13 +624,14 @@ export const INITIAL_MOCK_CANARY_HISTORY: CanaryRunResult[] = [
     modelLabel: 'session-current',
     profileName: '当前会话模型',
     mode: 'session_blind',
+    suiteVersion: '1.0.0',
     assistedFlag: false,
     status: 'drift',
-    totalScore: 77,
+    totalScore: 75,
     avgTtftMs: 0,
     tokensPerSec: 0,
-    summary: '长文针捞与严格 JSON 出现轻度波动',
-    probeDetails: buildEightProbes(77),
+    summary: 'DRIFT · 长会话退化，建议新开窗口。',
+    probeDetails: buildEngineeringProbes(3, true),
   },
 ];
 
@@ -672,9 +685,9 @@ function createMockDistillCards(skillName: string): DistillRuleCard[] {
   ];
 }
 
-export function createMockDistillAnalysis(skillDirs: string[]) {
+export function createMockDistillAnalysis(skillDirs: string[], lessons: SkillLesson[] = []) {
   const seen = new Set<string>();
-  const cards = skillDirs.flatMap((dir, index) => {
+  const skillCards = skillDirs.flatMap((dir, index) => {
     const name = dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || dir;
     return createMockDistillCards(name).map((card): DistillRuleCard => {
       const id = `${index}-${card.id}`;
@@ -684,13 +697,17 @@ export function createMockDistillAnalysis(skillDirs: string[]) {
       return { ...card, id };
     });
   });
+  const cards = [...lessons.map((lesson): DistillRuleCard => ({
+    id: 'lesson-' + lesson.id, title: '用户确认的纠偏', sourceSkill: lesson.skillName, bucket: 'keep',
+    content: lesson.rule, estimatedTokens: lesson.rule.length, reason: '用户选定的本地纠偏经验。',
+  })), ...skillCards];
   const kept = cards.filter(card => card.bucket === 'keep');
-  const managedText = ['触发边界', '核心铁律', '执行步骤', '验收门禁'].map(title =>
+  const managedText = [...(lessons.length ? ['用户确认的纠偏'] : []), '触发边界', '核心铁律', '执行步骤', '验收门禁'].map(title =>
     `## ${title}${kept.filter(card => card.title === title).map(card => `\n- ${card.content}`).join('')}`).join('\n\n');
   const sourceTokens = cards.reduce((total, card) => total + card.estimatedTokens, 0);
   const estimatedTokens = new TextEncoder().encode(managedText).length;
-  return { cards, managedText, sourceTokens, estimatedTokens, unsafe: false,
-    savedPercent: sourceTokens ? Math.round((1 - estimatedTokens / sourceTokens) * 100) : 0 };
+  return { cards, managedText, sourceTokens, estimatedTokens, unsafe: false, sourceHash: hash64(managedText),
+    savedPercent: sourceTokens ? Math.max(0, Math.round((1 - estimatedTokens / sourceTokens) * 100)) : 0 };
 }
 
 export function buildMockUnifiedDiff(cards: DistillRuleCard[], targetPath: string): string {
@@ -799,6 +816,7 @@ export function makeMockScanItem(source: string): QuarantineItem {
 
   return {
     id: makeUuid(dynamicUuidCounter),
+    kind: 'single',
     skillName: safeName,
     source: trimmed,
     createdAt: now,

@@ -17,6 +17,7 @@ import type {
   CanaryRunResult,
   OverviewResponse,
   QuarantineItem,
+  QuarantineSelection,
   ScanReport,
   ViewKey,
   WatcherStatusResponse,
@@ -45,6 +46,7 @@ export function App() {
   const [scanning, setScanning] = useState(false);
   const [runningCanary, setRunningCanary] = useState(false);
   const [distillTargetSkill, setDistillTargetSkill] = useState<string | null>(null);
+  const [distillQuarantine, setDistillQuarantine] = useState<QuarantineSelection | null>(null);
 
   const loadAll = useCallback(async (withBuiltin: boolean) => {
     const [ov, sk, qt, au, wt, wl, cp, ch] = await Promise.all([
@@ -118,8 +120,8 @@ export function App() {
     setOverview(ov);
   };
 
-  const handleApproveQuarantine = async (id: string, targetDir: string, force?: boolean) => {
-    await apiClient.approveQuarantine({ id, targetDir, force });
+  const handleApproveQuarantine = async (input: Parameters<typeof apiClient.approveQuarantine>[0]) => {
+    await apiClient.approveQuarantine(input);
     const [qt, sk, ov] = await Promise.all([
       apiClient.getQuarantine(),
       apiClient.getSkills(includeBuiltin),
@@ -167,6 +169,13 @@ export function App() {
 
   const handleGoToDistill = (skillPath: string) => {
     setDistillTargetSkill(skillPath);
+    setDistillQuarantine(null);
+    selectView('distill');
+  };
+
+  const handleDistillQuarantine = (source: QuarantineSelection) => {
+    setDistillTargetSkill(null);
+    setDistillQuarantine(source);
     selectView('distill');
   };
 
@@ -203,7 +212,7 @@ export function App() {
           onFetch={handleFetchQuarantine}
           onApprove={handleApproveQuarantine}
           onPurge={handlePurgeQuarantine}
-          onGoToDistill={handleGoToDistill}
+          onGoToDistill={handleDistillQuarantine}
         />
       ) : activeView === 'audit' ? (
         <AuditView
@@ -222,12 +231,15 @@ export function App() {
         />
       ) : (
         <DistillView
-          key={distillTargetSkill ?? 'distill'}
+          key={[distillTargetSkill, distillQuarantine?.quarantineId, distillQuarantine?.subSkill, apiState.usingMock].join('/')}
           reports={reports}
           initialSkillPath={distillTargetSkill}
+          initialQuarantine={distillQuarantine}
           onAnalyze={apiClient.analyzeDistill}
-          onPreview={(cards, targetPath) => apiClient.previewDistill({ cards, targetPath })}
-          onApply={(cards, targetPath) => apiClient.applyDistill({ cards, targetPath })}
+          onListLessons={apiClient.listLessons}
+          onDeleteLesson={apiClient.deleteLesson}
+          onPreview={apiClient.previewDistill}
+          onApply={apiClient.applyDistill}
           onRollback={async (backupPath) => {
             await apiClient.rollbackDistill(backupPath);
           }}

@@ -28,9 +28,14 @@ export const scanReportSchema = z.strictObject({
   quarantined: z.boolean(), tokenCost: z.literal(0),
 }) satisfies z.ZodType<ScanReport>;
 
+const itemState = z.enum(['quarantined', 'approved', 'purged']);
 export const quarantineItemSchema = z.strictObject({
+  kind: z.enum(['single', 'bundle']).optional(),
+  subSkills: z.array(z.strictObject({
+    subId: z.uuid(), name: text, relPath: text, report: scanReportSchema, status: itemState,
+  })).min(1).max(128).optional(),
   id: text, skillName: text, source: text, createdAt: timestamp, sha256: digest,
-  status: z.enum(['quarantined', 'approved', 'purged']),
+  status: itemState,
   targetInstallDir: text.optional(), report: scanReportSchema,
 }) satisfies z.ZodType<QuarantineItem>;
 
@@ -45,7 +50,7 @@ export const whitelistSchema = z.strictObject({
 }) satisfies z.ZodType<Whitelist>;
 
 export const canarySchema = z.strictObject({
-  mode: z.enum(['api', 'session_blind']).optional(), profileName: text.optional(), assistedFlag: z.boolean().optional(),
+  suiteVersion: text.optional(), mode: z.enum(['api', 'session_blind']).optional(), profileName: text.optional(), assistedFlag: z.boolean().optional(),
   runId: text, timestamp, modelLabel: text, status: z.enum(['normal', 'drift', 'suspected_downgrade']),
   totalScore: score, avgTtftMs: z.number().nonnegative(), tokensPerSec: z.number().nonnegative(),
   coldTtftMs: z.number().nonnegative().optional(), durationMs: z.number().nonnegative().optional(), totalTokens: count.optional(),
@@ -64,7 +69,20 @@ export const distillCardSchema = z.strictObject({
   title: text, content: z.string(), estimatedTokens: count, reason: text,
 }) satisfies z.ZodType<DistillRuleCard>;
 
+export const lessonInputSchema = z.strictObject({
+  skillName: text.max(128), rule: text.max(200), context: z.string().max(200).optional(),
+  scope: z.enum(['project', 'global']).optional(),
+});
+export const lessonSchema = lessonInputSchema.extend({
+  id: z.uuid(), scope: z.enum(['project', 'global']), projectRoot: text.optional(), context: z.string().max(200),
+  hitCount: z.int().positive(), status: z.enum(['tentative', 'ready', 'promoted']),
+  firstSeenAt: timestamp, lastSeenAt: timestamp, conflict: z.boolean().optional(),
+}).refine(lesson => (lesson.scope === 'project') === Boolean(lesson.projectRoot));
+export type SkillLesson = z.output<typeof lessonSchema>;
+export const lessonIdsSchema = z.array(z.uuid()).min(1).max(128);
+
 export const API_PATHS = {
+  lessons: '/api/lessons', deleteLesson: '/api/lessons/:id', fromLessons: '/api/distill/from-lessons',
   health: '/api/health',
   overview: '/api/overview', skills: '/api/skills', scan: '/api/skills/scan',
   quarantine: '/api/quarantine', fetch: '/api/quarantine/fetch',
@@ -76,7 +94,7 @@ export const API_PATHS = {
   apply: '/api/distill/apply', rollback: '/api/distill/rollback',
 } as const;
 
-function route<const M extends 'GET' | 'POST', const P extends string, I extends z.ZodType, O extends z.ZodType>(
+function route<const M extends 'GET' | 'POST' | 'DELETE', const P extends string, I extends z.ZodType, O extends z.ZodType>(
   method: M, path: P, request: I, response: O,
 ) {
   return { method, path, request, response } as const;
@@ -86,9 +104,15 @@ const empty = z.strictObject({}).optional();
 const ok = z.strictObject({ ok: z.literal(true) });
 const cards = z.array(distillCardSchema);
 export const skillDirsSchema = z.array(text).min(1).max(128);
+export const subSkillSelectorsSchema = z.array(text.max(240)).min(1).max(128);
+export const previewHashSchema = digest;
 export const distillAnalysisSchema = z.strictObject({ cards, managedText: text, sourceTokens: count,
-  estimatedTokens: count.max(600), savedPercent: score, unsafe: z.boolean() });
-const selection = z.strictObject({ cards, targetPath: text });
+  estimatedTokens: count.max(600), savedPercent: score, unsafe: z.boolean(), sourceHash: digest });
+const sources = { skillDirs: skillDirsSchema.optional(), lessonIds: lessonIdsSchema.optional(),
+  quarantineId: z.uuid().optional(), subSkill: text.max(240).optional() };
+const selection = z.strictObject({ cards: cards.optional(), targetPath: text, ...sources, previewHash: digest.optional(),
+  selectedRuleIds: z.array(text.max(256)).min(1).max(4096).optional() })
+  .refine(input => !(input.cards && (input.skillDirs || input.lessonIds || input.quarantineId || input.selectedRuleIds)));
 const events = z.array(auditEntrySchema);
 const reports = z.array(scanReportSchema);
 const paths = API_PATHS;
@@ -100,6 +124,12 @@ export const watchAlertSchema = z.strictObject({
 
 // Requests include route parameters. The server must take :id from the URL.
 export const API_CONTRACT = {
+  lessons: route('GET', paths.lessons, z.strictObject({ skillName: text.max(128).optional() }).optional(), z.array(lessonSchema)),
+  recordLesson: route('POST', paths.lessons, lessonInputSchema, lessonSchema),
+  deleteLesson: route('DELETE', paths.deleteLesson, z.strictObject({ id: z.uuid() }), ok),
+  fromLessons: route('POST', paths.fromLessons, z.strictObject({
+    ...sources, lessonIds: lessonIdsSchema,
+  }), distillAnalysisSchema),
   overview: route('GET', paths.overview, scope, z.strictObject({
     watcherAlerts: count.optional(), builtinHiddenCount: count.optional(),
     totalSkills: count, ratingCounts: z.record(rating, count), quarantinePending: count,
@@ -112,8 +142,8 @@ export const API_CONTRACT = {
   quarantine: route('GET', paths.quarantine, empty, z.array(quarantineItemSchema)),
   fetch: route('POST', paths.fetch, z.strictObject({ source: text }), quarantineItemSchema),
   approve: route('POST', paths.approve, z.strictObject({
-    id: text, targetDir: text, force: z.boolean().optional(),
-  }), ok.extend({ installedPath: text })),
+    id: text, targetDir: text, force: z.boolean().optional(), subSkills: subSkillSelectorsSchema.optional(),
+  }), ok.extend({ installedPath: text, installedPaths: z.array(text).optional() })),
   purge: route('POST', paths.purge, z.strictObject({ id: text }), ok),
   audit: route('GET', paths.audit, empty, z.strictObject({
     intact: z.boolean(), tamperedAtSeq: z.int().positive().optional(), anomalies: events, entries: events,
@@ -133,12 +163,12 @@ export const API_CONTRACT = {
     z.union([
       z.strictObject({ skillDir: text }),
       z.strictObject({ skillDirs: skillDirsSchema }),
-      z.strictObject({ quarantineId: text }),
+      z.strictObject({ quarantineId: z.uuid(), subSkill: text.optional() }),
     ]),
     z.union([cards, distillAnalysisSchema])),
   health: route('GET', paths.health, empty, z.strictObject({ app: z.literal('skillguard'),
-    version: z.string().regex(/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/), pid: z.int().positive() })),
-  preview: route('POST', paths.preview, selection, z.strictObject({ diff: z.string(), targetPath: text, estimatedTokens: count })),
+    version: z.string().regex(/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/), pid: z.int().positive(), projectKey: digest })),
+  preview: route('POST', paths.preview, selection, z.strictObject({ diff: z.string(), targetPath: text, estimatedTokens: count, previewHash: digest })),
   apply: route('POST', paths.apply, selection, ok.extend({ backupPath: text, targetPath: text })),
   rollback: route('POST', paths.rollback, z.strictObject({ backupPath: text }), ok),
 } as const;

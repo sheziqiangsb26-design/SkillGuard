@@ -4,6 +4,8 @@ import type { ScanReport } from '../core/types.ts';
 import { version } from '../core/version.ts';
 import { authorityRefs } from './evidence.ts';
 
+const sarifVersion = '2.1.0';
+
 export function toSarif(reports: ScanReport[]) {
   const rules = new Map<string, { id: string; shortDescription: { text: string }; help: { text: string };
     properties: { tags: string[]; owaspAsi: string[]; owaspAst: string; mitreAtlas: string } }>();
@@ -22,6 +24,7 @@ export function toSarif(reports: ScanReport[]) {
       hit.severity === 'medium' ? 'warning' : 'note', message: { text: hit.plainReason },
       locations: [{ physicalLocation: { artifactLocation: { uri }, region: { startLine: hit.line } } }] };
   }));
-  return { $schema: 'https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json',
-    version: '2.1.0', runs: [{ tool: { driver: { name: 'SkillGuard', version, rules: [...rules.values()] } }, results }] };
+  const schema = 'https://docs.oasis-open.org/sarif/sarif/v' + sarifVersion + '/os/schemas/sarif-schema-' + sarifVersion + '.json';
+  return { $schema: schema,
+    version: sarifVersion, runs: [{ tool: { driver: { name: 'SkillGuard', version, rules: [...rules.values()] } }, results }] };
 }

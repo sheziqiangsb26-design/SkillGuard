@@ -38,7 +38,17 @@ export interface ScanReport {
   tokenCost: number;        // 本地确定性扫描恒为 0
 }
 
+export interface SubSkill {
+  subId: string;
+  name: string;
+  relPath: string;
+  report: ScanReport;
+  status: 'quarantined' | 'approved' | 'purged';
+}
+
 export interface QuarantineItem {
+  kind?: 'single' | 'bundle';
+  subSkills?: SubSkill[];
   id: string;
   skillName: string;
   source: string;
@@ -63,6 +73,7 @@ export interface AuditEntry {
 }
 
 export interface CanaryRunResult {
+  suiteVersion?: string;
   mode?: 'api' | 'session_blind';
   assistedFlag?: boolean;
   profileName?: string;

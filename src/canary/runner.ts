@@ -3,12 +3,13 @@ import { appendFileSync } from 'node:fs';
 import { z } from 'zod';
 import { canarySchema } from '../core/api-contract.ts';
 import { canaryLabel, loadConfig } from '../core/config.ts';
+import { LocalError } from '../core/local-error.ts';
 import { getPaths } from '../core/paths.ts';
 import { locked, readOptional } from '../core/storage.ts';
 import type { CanaryRunResult } from '../core/types.ts';
 import { estimateTokens } from '../scanner/bloat.ts';
 import { behaviorDrift, behaviorFingerprint, fingerprintPrompts } from './fingerprint.ts';
-import { generateCanaryProbes, type CanaryProbe } from './probes.ts';
+import { canarySuiteVersion, generateCanaryProbes, type CanaryProbe } from './probes.ts';
 
 interface Completion {
   text: string;
@@ -58,9 +59,9 @@ function metadata(value: string | null | undefined) {
 }
 
 async function streamCompletion(response: Response, started: number, native: boolean): Promise<Completion> {
-  if (!response.ok) throw new Error('模型端点请求失败，HTTP ' + response.status);
+  if (!response.ok) throw new LocalError('模型端点请求失败，HTTP ' + response.status);
   if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
-    throw new Error('模型端点需要支持 SSE 流式响应 才能测量首字延迟。');
+    throw new LocalError('模型端点需要支持 SSE 流式响应才能测量首字延迟。');
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -77,7 +78,7 @@ async function streamCompletion(response: Response, started: number, native: boo
     const parsed = JSON.parse(data);
     let content: string | null | undefined;
     let model: string | undefined, fingerprint: string | undefined;
-    if (parsed?.error) throw new Error('模型端点报告流式请求失败。');
+    if (parsed?.error) throw new LocalError('模型端点报告流式请求失败。');
     if (native) {
       const chunk = geminiChunk.parse(parsed);
       const candidate = chunk.candidates?.[0];
@@ -110,7 +111,7 @@ async function streamCompletion(response: Response, started: number, native: boo
       const part = await reader.read();
       if (part.done) break;
       bytes += part.value.length;
-      if (bytes > 256 * 1024) throw new Error('模型端点返回的数据超出探针限制。');
+      if (bytes > 256 * 1024) throw new LocalError('模型端点返回的数据超出探针限制。');
       buffer += decoder.decode(part.value, { stream: true });
       let separator: RegExpExecArray | null;
       while (!done && (separator = /\r?\n\r?\n/.exec(buffer))) {
@@ -119,7 +120,7 @@ async function streamCompletion(response: Response, started: number, native: boo
       }
     }
     if (!done) processEvent(buffer + decoder.decode());
-    if (!done && !finished) throw new Error('模型端点提前结束流式响应。');
+    if (!done && !finished) throw new LocalError('模型端点提前结束流式响应。');
   } finally {
     await reader.cancel().catch(() => {});
     reader.releaseLock();
@@ -140,17 +141,17 @@ function makeClient(options: CanaryOptions, model: string) {
     (gemini ? process.env.GEMINI_API_KEY : process.env.OPENAI_API_KEY);
   const endpoint = new URL(base);
   if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password) {
-    throw new Error('模型端点需要使用无内嵌凭据的 HTTP(S) 地址。');
+    throw new LocalError('模型端点需要使用无内嵌凭据的 HTTP(S) 地址。');
   }
   if (apiKey && endpoint.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(endpoint.hostname)) {
-    throw new Error('携带 API 密钥的远程模型端点需要使用 HTTPS。');
+    throw new LocalError('携带 API 密钥的远程模型端点需要使用 HTTPS。');
   }
   const root = endpoint.pathname.replace(/\/+$/, '');
   const native = gemini && !/\/(?:chat\/completions|openai)$/i.test(root);
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (native) {
     const name = model.replace(/^models\//, '');
-    if (!/^[\w-][\w.-]*$/.test(name)) throw new Error('Gemini 模型名称无效。');
+    if (!/^[\w-][\w.-]*$/.test(name)) throw new LocalError('Gemini 模型名称无效。');
     endpoint.pathname = (root.replace(/\/models(?:\/[^/]+:streamGenerateContent)?$/, '') || '/v1beta') +
       '/models/' + name + ':streamGenerateContent';
     endpoint.searchParams.set('alt', 'sse');
@@ -184,7 +185,7 @@ function readHistory(path: string): CanaryRunResult[] {
   const bytes = readOptional(path);
   if (!bytes) return [];
   const text = bytes.toString('utf8');
-  if (text && !text.endsWith('\n')) throw new Error('金丝雀历史存在不完整记录。');
+  if (text && !text.endsWith('\n')) throw new LocalError('金丝雀历史存在不完整记录。');
   return text.split('\n').slice(0, -1).map(line => canarySchema.parse(JSON.parse(line)));
 }
 
@@ -218,9 +219,9 @@ export function gradeProbe(probe: CanaryProbe, answer: string, ttftMs = 0) {
 export async function runCanary(options: CanaryOptions = {}): Promise<CanaryRunResult> {
   if (options.profile !== undefined) {
     const profile = loadConfig().canaryProfiles?.find(item => item.name === options.profile);
-    if (!profile) throw new Error('未找到指定的金丝雀配置。');
+    if (!profile) throw new LocalError('未找到指定的金丝雀配置。');
     const apiKey = process.env[profile.apiKeyEnv];
-    if (!apiKey) throw new Error('请先配置金丝雀所需的密钥环境变量。');
+    if (!apiKey) throw new LocalError('请先配置金丝雀所需的密钥环境变量。');
     options = { ...options, modelLabel: profile.model, provider: profile.provider, apiUrl: profile.apiUrl, apiKey };
   }
   const modelLabel = canaryLabel.parse(options.modelLabel ?? process.env.SKILLGUARD_MODEL ?? process.env.OPENAI_MODEL);
@@ -268,14 +269,18 @@ type CanaryMeasurement = Omit<CanaryRunResult, 'runId' | 'timestamp' | 'status' 
 
 export function recordCanary(input: CanaryMeasurement): CanaryRunResult {
   const { modelLabel, mode, assistedFlag, profileName, probeDetails, tokensPerSec, behaviorSamples,
-    fingerprintChanged: mixedFingerprint, responseModelChanged: mixedModel, ...measurements } = input;
+    suiteVersion = canarySuiteVersion, fingerprintChanged: mixedFingerprint, responseModelChanged: mixedModel, ...measurements } = input;
   const path = getPaths().canaryHistory;
-  const totalScore = Math.round(100 * probeDetails.filter(probe => probe.passed).length / probeDetails.length);
+  const correct = (probes: CanaryRunResult['probeDetails']) => probes.filter(probe => probe.passed).length;
+  const passed = correct(probeDetails);
+  const totalScore = Math.round(100 * passed / probeDetails.length);
   const avgTtftMs = Math.round(probeDetails.reduce((sum, probe) => sum + probe.ttftMs, 0) / probeDetails.length);
   return locked(path, () => {
-    const baseline = readHistory(path).filter(run => run.modelLabel === modelLabel &&
+    const comparable = readHistory(path).filter(run => run.modelLabel === modelLabel &&
       (run.mode ?? 'api') === mode && run.profileName === profileName && run.baselineKey === input.baselineKey &&
-      !run.assistedFlag && run.status === 'normal').slice(-5);
+      run.suiteVersion === suiteVersion && run.probeDetails.length === probeDetails.length && !run.assistedFlag);
+    const baseline = comparable.filter(run => run.status === 'normal').slice(-5);
+    const previous = comparable.at(-1);
     const lastModel = baseline.findLast(run => run.responseModel)?.responseModel;
     const lastFingerprint = baseline.findLast(run => run.systemFingerprint)?.systemFingerprint;
     const responseModelChanged = mixedModel || (input.responseModel && lastModel ? input.responseModel !== lastModel : undefined);
@@ -286,18 +291,22 @@ export function recordCanary(input: CanaryMeasurement): CanaryRunResult {
     const speed = timingChange(tokensPerSec, baseline.map(run => run.tokensPerSec), 1.8, 10);
     const cold = timingChange(input.coldTtftMs, baseline.map(run => run.coldTtftMs ?? 0), 1.8, 50);
     const fingerprintDrift = (driftRate ?? 0) >= 1 / 3;
-    const scoreDrop = baseline.length ? median(baseline.map(run => run.totalScore)) - totalScore : 0;
-    const corroborated = speed.higher || cold.lower || fingerprintDrift || fingerprintChanged || responseModelChanged;
-    const status = mode === 'api' && scoreDrop >= 25 && corroborated ? 'suspected_downgrade' :
-      totalScore < 83 || scoreDrop >= 15 || corroborated || speed.lower || cold.higher ? 'drift' : 'normal';
+    const typicalCorrect = baseline.length ? median(baseline.map(run => correct(run.probeDetails))) : undefined;
+    const repeatedDrop = typicalCorrect !== undefined && previous !== undefined &&
+      typicalCorrect - passed >= 2 && typicalCorrect - correct(previous.probeDetails) >= 2;
+    const corroborated = fingerprintDrift || fingerprintChanged;
+    const irregular = passed !== probeDetails.length || corroborated || responseModelChanged ||
+      speed.higher || speed.lower || cold.higher || cold.lower;
+    const status = mode === 'session_blind' ? (passed === probeDetails.length ? 'normal' : 'drift') :
+      repeatedDrop && corroborated ? 'suspected_downgrade' : irregular ? 'drift' : 'normal';
     const summaries = {
-      normal: '本次探针表现正常。',
-      drift: '本次答题或响应表现有波动，可手动复测。',
-      suspected_downgrade: '推理得分低于历史基线，且延迟、速度或指纹出现异常。',
+      normal: 'PASS · 本次探针表现正常。',
+      drift: mode === 'session_blind' ? 'DRIFT · 长会话退化，建议新开窗口。' : 'DRIFT · 本次工程题或响应表现有波动。',
+      suspected_downgrade: 'DOWNGRADED · 工程题连续两次低于同版正常基线至少两题，且指纹有变化。',
     };
     const available = Object.fromEntries(Object.entries(measurements).filter(([, value]) => value !== undefined));
     const result = canarySchema.parse({
-      ...available, runId: randomUUID(), timestamp: new Date().toISOString(), modelLabel, mode, probeDetails,
+      ...available, runId: randomUUID(), timestamp: new Date().toISOString(), modelLabel, mode, suiteVersion, probeDetails,
       tokensPerSec, status, totalScore, avgTtftMs,
       ...(assistedFlag === undefined ? {} : { assistedFlag }), ...(profileName ? { profileName } : {}),
       ...(behaviorSamples ? { behaviorSamples } : {}),

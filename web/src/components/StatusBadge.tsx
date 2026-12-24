@@ -85,11 +85,11 @@ export function canaryStatusToDot(status: CanaryRunResult['status']): DotColor {
 export function canaryStatusToLabel(status: CanaryRunResult['status']): string {
   switch (status) {
     case 'normal':
-      return '正常';
+      return 'PASS';
     case 'drift':
-      return '波动';
+      return 'DRIFT';
     case 'suspected_downgrade':
-      return '降级';
+      return 'DOWNGRADED';
   }
 }
 

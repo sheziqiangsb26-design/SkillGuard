@@ -127,8 +127,9 @@ export interface DistillRuleCard {
 }
 ```
 
-## 5. M4 / M5 前后端冻结 REST API 契约（仅监听 `127.0.0.1` + 随机端口或默认 `4319`）
-为支持 **M4（`EXEC-Core`）与 M5（`EXEC-Helium` 子 Worktree）并行开发零冲突**，双方严格对齐以下 JSON 端点（M5 开发阶段可内置基于同一接口的 Mock 数据开关）：
+## 5. 本机 REST API 契约
+
+监听 `127.0.0.1`，默认端口 `4319`。以 `src/core/api-contract.ts` 的请求和响应校验为准。
 
 | 方法与路径 | 说明 | 返回数据结构 |
 | :--- | :--- | :--- |
@@ -137,12 +138,18 @@ export interface DistillRuleCard {
 | `POST /api/skills/scan` | 触发一次全机本地 0-Token 重扫 | `{ scanned: number, durationMs: number, reports: ScanReport[] }` |
 | `GET /api/quarantine` | 获取隔离区列表 | `QuarantineItem[]` |
 | `POST /api/quarantine/fetch` | 安全拉取新 Skill（本地路径/URL/Git）到隔离区并体检 | `QuarantineItem` |
-| `POST /api/quarantine/:id/approve` | 确认放行隔离区 Skill 至目标目录并登记 SHA-256 | `{ ok: true, installedPath: string }` |
+| `POST /api/quarantine/:id/approve` | 安装单技能，或按 `subSkills` 选装合集子项，并逐项登记哈希 | `{ ok: true, installedPath, installedPaths? }` |
 | `POST /api/quarantine/:id/purge` | 彻底销毁隔离项 | `{ ok: true }` |
 | `GET /api/audit` | 获取防篡改账本、哈希链完整性校验与后台隐蔽行为抽查结果 | `{ intact: boolean, tamperedAtSeq?: number, anomalies: AuditEntry[], entries: AuditEntry[] }` |
 | `GET /api/whitelist` & `POST /api/whitelist` | 查看/添加个人白名单规则（防止误报打扰） | `{ patterns: string[], paths: string[] }` |
-| `GET /api/canary/history` & `POST /api/canary/run` | 查看历史基线 / 按需手动运行一次 6 题金丝雀探针 | `CanaryRunResult` |
-| `POST /api/distill/analyze` | 拆解指定 Skill 为三类规则卡片 | `DistillRuleCard[]` |
-| `POST /api/distill/preview` | 生成合并至 `AGENTS.md` 或导出新 `SKILL.md` 的 Unified Diff 预览 | `{ diff: string, targetPath: string, estimatedTokens: number }` |
-| `POST /api/distill/apply` | 自动备份后执行无损写入（托管区块） | `{ ok: true, backupPath: string, targetPath: string }` |
+| `GET /api/health` | 确认本机服务进程、版本和项目作用域 | `{ app, version, pid, projectKey }` |
+| `GET /api/watcher/status` | 查看本机目录哨兵 | `{ running, lastCheckedAt, alerts }` |
+| `GET /api/canary/profiles` & `POST /api/canary/profiles` | 查看和保存模型配置 | `CanaryProfile[]` |
+| `GET /api/canary/history` & `POST /api/canary/run` | 查看历史记录或手动运行四道工程题与六题行为指纹 | `CanaryRunResult[]` 或 `CanaryRunResult` |
+| `GET /api/lessons` & `POST /api/lessons` | 查看当前项目和全局经验，或记录一条用户确认的纠偏 | `SkillLesson[]` 或 `SkillLesson` |
+| `DELETE /api/lessons/:id` | 删除当前项目可见的一条经验 | `{ ok: true }` |
+| `POST /api/distill/from-lessons` | 按 `lessonIds` 分析晋升候选，可带技能目录或隔离项 | `DistillAnalysis` |
+| `POST /api/distill/analyze` | 分析单个技能、多个技能或指定隔离子项 | `DistillRuleCard[]` 或 `DistillAnalysis` |
+| `POST /api/distill/preview` | 重算并生成 Unified Diff | `{ diff, targetPath, estimatedTokens, previewHash }` |
+| `POST /api/distill/apply` | 按预览哈希复扫来源，备份并写入托管区块 | `{ ok: true, backupPath, targetPath }` |
 | `POST /api/distill/rollback` | 按 `backupPath` 一键回滚 | `{ ok: true }` |

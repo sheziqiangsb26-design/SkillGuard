@@ -53,7 +53,7 @@ const script = String.raw`
   const host = window.parent;
   const urlPattern = new RegExp(${JSON.stringify(dashboardUrlPattern.source)});
   const ratings = { danger: '危险', caution: '需留意', good: '良好', excellent: '优秀' };
-  const canaryStates = { normal: '正常', drift: '表现波动', suspected_downgrade: '疑似降级' };
+  const canaryStates = { normal: 'PASS', drift: 'DRIFT', suspected_downgrade: 'DOWNGRADED' };
   const quarantineStates = { quarantined: '待审', approved: '已放行', purged: '已粉碎' };
   const items = value => Array.isArray(value) ? value : [];
   const number = (value, fallback = 0) => Number.isFinite(value) ? value : fallback;
@@ -137,13 +137,16 @@ const script = String.raw`
       const metadata = [label(quarantineStates, entry.status), typeof entry.id === 'string' ? entry.id : '']
         .filter(Boolean).join(' · ');
       rows.append(reportRow(entry.report, entry.skillName, metadata));
+      for (const sub of items(entry.subSkills)) {
+        rows.append(reportRow(sub.report, sub.subId, label(quarantineStates, sub.status)));
+      }
     }
     body.append(rows);
   }
 
   function audit(result) {
     body.append(el('p', result.intact ? '账本完整' : '账本校验失败', 'status'));
-    metrics([['记录', items(result.entries).length], ['异常', items(result.anomalies).length], ['哨兵告警', items(result.alerts).length]]);
+    metrics([['记录', number(result.entryCount)], ['异常', number(result.anomalyCount)], ['哨兵告警', number(result.alertCount)]]);
     if (Number.isInteger(result.tamperedAtSeq)) body.append(el('p', '异常记录序号 ' + result.tamperedAtSeq));
   }
 
@@ -160,13 +163,7 @@ const script = String.raw`
 
   function distill(result) {
     body.append(el('p', '托管规则预计 ' + number(result.estimatedTokens) + ' 词元。', 'status'));
-    const rows = el('div', '', 'rows');
-    const details = el('details');
-    const evidence = el('div', '', 'evidence');
-    evidence.append(el('pre', result.diff));
-    details.append(el('summary', '查看差异'), evidence);
-    rows.append(details);
-    body.append(rows);
+    body.append(el('p', '请在本地看板核对差异。'));
   }
 
   let hostOrigin;

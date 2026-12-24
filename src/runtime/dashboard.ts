@@ -4,7 +4,8 @@ import { connect } from 'node:net';
 import { join, posix, win32 } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { API_CONTRACT } from '../core/api-contract.ts';
-import { getPaths } from '../core/paths.ts';
+import { LocalError } from '../core/local-error.ts';
+import { dashboardScope, getPaths } from '../core/paths.ts';
 import { API_HOST, API_PORT } from '../server/api.ts';
 import { cliArgs } from './launcher.ts';
 
@@ -74,14 +75,15 @@ export function openDashboardBrowser(url: string, options?: AppBrowserOptions) {
   }
 }
 
-function launch(command: string, args: string[], windowsHide = true) {
-  const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide });
+function launch(command: string, args: string[], windowsHide = true, cwd?: string) {
+  const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide,
+    ...(cwd && cwd !== process.cwd() ? { cwd } : {}) });
   child.on('error', () => {});
   child.unref();
   return child;
 }
 
-async function healthy(port: number) {
+async function healthy(port: number, projectKey: string) {
   try {
     const response = await fetch(`http://${API_HOST}:${port}${API_CONTRACT.health.path}`, {
       redirect: 'error', signal: AbortSignal.timeout(300),
@@ -101,7 +103,8 @@ async function healthy(port: number) {
         if (size > 2048) return false;
         chunks.push(part.value);
       }
-      return API_CONTRACT.health.response.safeParse(JSON.parse(Buffer.concat(chunks).toString('utf8'))).success;
+      const health = API_CONTRACT.health.response.safeParse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      return health.success && health.data.projectKey === projectKey;
     } finally { await reader.cancel().catch(() => {}); }
   } catch { return false; }
 }
@@ -116,33 +119,39 @@ function occupied(port: number) {
   });
 }
 
-async function findDashboard(ports: readonly number[]) {
-  const checked = await Promise.all(ports.map(healthy));
+async function findDashboard(ports: readonly number[], cwd: string, projectKey: string) {
+  const checked = await Promise.all(ports.map(port => healthy(port, projectKey)));
   const existing = checked.indexOf(true);
   if (existing >= 0) return ports[existing];
   for (const port of ports) {
     if (await occupied(port)) continue;
     let unavailable = false;
-    const child = launch(process.execPath, cliArgs('ui', '--port', String(port), '--idle-timeout', String(idleTimeoutMs)));
+    const child = launch(process.execPath, cliArgs('ui', '--port', String(port), '--idle-timeout', String(idleTimeoutMs)), true, cwd);
     child.once('error', () => { unavailable = true; });
     child.once('exit', () => { unavailable = true; });
     const deadline = performance.now() + 6000;
     do {
-      if (await healthy(port)) return port;
+      if (await healthy(port, projectKey)) return port;
       if (unavailable) break;
       await wait(100);
     } while (performance.now() < deadline);
     if (unavailable && await occupied(port)) continue;
     if (!unavailable) child.kill();
-    throw new Error('无法启动 SkillGuard 看板。');
+    throw new LocalError('无法启动 SkillGuard 看板。');
   }
-  throw new Error(`看板端口 ${ports[0]}–${ports.at(-1)} 均已占用。`);
+  throw new LocalError('可用看板端口均已占用。');
 }
 
 export function createDashboardOpener(ports: readonly number[]) {
-  let starting: Promise<number> | undefined;
-  return async function openDashboard(view: DashboardView = 'skills', openBrowser: boolean | DashboardMode = 'app') {
-    const port = await (starting ??= findDashboard(ports).finally(() => { starting = undefined; }));
+  const starting = new Map<string, Promise<number>>();
+  return async function openDashboard(view: DashboardView = 'skills', openBrowser: boolean | DashboardMode = 'app', cwd = process.cwd()) {
+    const projectKey = dashboardScope(cwd);
+    let pending = starting.get(projectKey);
+    if (!pending) {
+      pending = findDashboard(ports, cwd, projectKey).finally(() => { starting.delete(projectKey); });
+      starting.set(projectKey, pending);
+    }
+    const port = await pending;
     const url = dashboardUrl(port, view);
     if (openBrowser === 'app' || openBrowser === true) openDashboardBrowser(url);
     return { url, port };

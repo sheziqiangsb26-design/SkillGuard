@@ -1,10 +1,16 @@
+import { createHash } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
+import type { SkillLesson } from '../core/api-contract.ts';
+import { LocalError } from '../core/local-error.ts';
 import { pathKey } from '../core/paths.ts';
 import { checkedPath, readOptional } from '../core/storage.ts';
 import type { DistillRuleCard } from '../core/types.ts';
-import { estimateTokens, languageRequirements } from '../scanner/bloat.ts';
+import { descriptionOf, estimateTokens, languageRequirements } from '../scanner/bloat.ts';
+import { source } from '../scanner/evidence.ts';
 import { scanSkillDir, type ScanOptions } from '../scanner/index.ts';
+import { conflictingRules, overlap, trigrams } from './lessons.ts';
+import { hasLocalReference, maxReferenceBytes, readReferenceRules } from './references.ts';
 
 const maxSourceBytes = 512 * 1024;
 const exampleHeading = /\b(?:examples?|samples?|demos?)\b|示例|样例|范例/i;
@@ -44,17 +50,21 @@ function splitRules(text: string) {
   return { blocks, frontmatterEnd: end + 1 };
 }
 
-function inspectSkill(skillDir: string, options: ScanOptions, batch = false) {
+function inspectSkill(skillDir: string, options: ScanOptions, batch = false, referenceBudget = maxReferenceBytes, expectedHash?: string) {
   const dir = checkedPath(skillDir);
   const manifestPath = join(dir, 'SKILL.md');
   const stat = lstatSync(manifestPath, { throwIfNoEntry: false });
-  if (!stat?.isFile() || stat.size > maxSourceBytes) throw new Error('SKILL.md 缺失或超过 512 KiB。');
+  if (!stat?.isFile() || stat.size > maxSourceBytes) throw new LocalError('SKILL.md 缺失或超过 512 KiB。');
   const manifest = readOptional(manifestPath);
-  if (!manifest || manifest.length > maxSourceBytes) throw new Error('无法读取 SKILL.md。');
+  if (!manifest || manifest.length > maxSourceBytes) throw new LocalError('无法读取 SKILL.md。');
   const text = manifest.toString('utf8');
-  if (!Buffer.from(text).equals(manifest) || text.includes('\0')) throw new Error('SKILL.md 需要使用 UTF-8 文本格式。');
+  if (!Buffer.from(text).equals(manifest) || text.includes('\0')) throw new LocalError('SKILL.md 需要使用 UTF-8 文本格式。');
+  const references = readReferenceRules(dir, text, referenceBudget);
   const report = scanSkillDir(dir, { ...options, whitelist: false }, manifest);
-  if (!readOptional(manifestPath)?.equals(manifest)) throw new Error('SKILL.md 在分析期间发生变化。');
+  if ((expectedHash && expectedHash !== report.sha256) || !readOptional(manifestPath)?.equals(manifest) ||
+      references.files.some(file => !readOptional(file.path)?.equals(file.bytes))) {
+    throw new LocalError('技能来源在分析期间发生变化，请重新预览。');
+  }
   const { blocks, frontmatterEnd } = splitRules(text);
   const hits = report.hits.filter(hit => hit.file.toUpperCase() === 'SKILL.MD');
   const overBudget = hits.some(hit => hit.ruleId === 'SG-BLT-01');
@@ -83,23 +93,37 @@ function inspectSkill(skillDir: string, options: ScanOptions, batch = false) {
   });
   if (scopeConflict && scopeConflict.line <= frontmatterEnd &&
       !cards.some(card => card.bucket === 'conflict' && card.reason.includes('语言要求'))) {
-    const description = text.split(/\r\n?|\n/)[scopeConflict.line - 1] ?? '';
+    const description = descriptionOf(source('SKILL.md', text));
     cards.unshift({
       id: 'scope', sourceSkill: report.skillName, bucket: 'conflict', title: '适用范围',
-      content: description.replace(/^description:\s*/i, ''), estimatedTokens: estimateTokens(description),
+      content: description, estimatedTokens: estimateTokens(description),
       reason: '触发范围可能与其他 Skill 重叠，请先明确适用条件。',
     });
   }
-  return { cards, examples, sourceTokens: estimateTokens(text), bytes: manifest.length,
-    redline: report.hits.some(hit => hit.isRedline) };
+  const parameters = references.rules.map((rule): DistillRuleCard => ({
+    ...rule, id: 'parameter-' + createHash('sha256').update(rule.id).digest('hex').slice(0, 20),
+    sourceSkill: report.skillName, title: parameterSection, bucket: 'keep',
+    estimatedTokens: estimateTokens(rule.content),
+  }));
+  return { cards, parameters, examples, report, sourceTokens: estimateTokens(text) + references.sourceTokens,
+    bytes: manifest.length, referenceBytes: references.bytes, redline: report.rating === 'danger' || report.hits.some(hit => hit.isRedline) };
 }
 
 export function analyzeSkill(skillDir: string, options: ScanOptions = {}): DistillRuleCard[] {
-  return inspectSkill(skillDir, options).cards;
+  const { cards, parameters } = inspectSkill(skillDir, options);
+  return [...parameters, ...cards];
 }
 
 export const distillSections = ['触发边界', '核心铁律', '执行步骤', '验收门禁'] as const;
 export const distillLimit = 600;
+export const managedBegin = '<!-- skillguard:rules:begin -->';
+export const managedEnd = '<!-- skillguard:rules:end -->';
+const lessonSection = '用户确认的纠偏';
+const parameterSection = '工程参数';
+
+export function managedRuleBytes(text: string) {
+  return Buffer.byteLength(managedBegin + '\r\n' + (text ? text.replace(/\r\n?|\n/g, '\r\n') + '\r\n' : '') + managedEnd + '\r\n');
+}
 
 function sectionFor(title: string, sentence: string): number {
   if (/验收|核验|验证|检查清单|测试|\b(?:tests?|verify|verification|acceptance|gates?)\b/i.test(title)) return 3;
@@ -110,15 +134,11 @@ function sectionFor(title: string, sentence: string): number {
 }
 
 function grams(text: string) {
-  const chars = [...text.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')];
-  return new Set(chars.length < 3 ? [chars.join('')] : chars.slice(2).map((_, i) => chars.slice(i, i + 3).join('')));
+  return trigrams(text.normalize('NFKC').toLowerCase());
 }
 
 function similar(left: Set<string>, right: Set<string>) {
-  if (Math.min(left.size, right.size) < 0.65 * Math.max(left.size, right.size)) return false;
-  let shared = 0;
-  for (const key of left) if (right.has(key)) shared++;
-  return shared / (left.size + right.size - shared) >= 0.65;
+  return overlap(left, right) >= 0.65;
 }
 
 function directive(text: string) {
@@ -161,6 +181,7 @@ function sentences(content: string) {
     }
     if (fence || /^(?: {4}|\t| {0,3}#|\s*>)/.test(line)) continue;
     const body = line.replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/, '').trim();
+    if (hasLocalReference(body)) continue;
     for (const sentence of body.split(/(?<=[。！？；])|(?<=[.?!;])\s+/u)) {
       if (/[\p{L}\p{N}]/u.test(sentence)) result.push(sentence.trim());
     }
@@ -168,22 +189,60 @@ function sentences(content: string) {
   return result;
 }
 
-export function analyzeSkills(skillDirs: string[], options: ScanOptions = {}) {
-  if (!skillDirs.length || skillDirs.length > 128) throw new Error('请选择 1 至 128 个 Skill。');
-  const cards: DistillRuleCard[] = [];
+interface DistillAnalysisOptions extends ScanOptions {
+  lessons?: SkillLesson[];
+  expectedHashes?: ReadonlyMap<string, string>;
+}
+
+function lessonCard(lesson: SkillLesson): DistillRuleCard {
+  return {
+    id: 'lesson-' + lesson.id, sourceSkill: lesson.skillName, bucket: 'keep', title: lessonSection,
+    content: lesson.rule, estimatedTokens: estimateTokens(lesson.rule), reason: '用户选定的本地纠偏经验。',
+  };
+}
+
+function setting(text: string) {
+  const rule = text.normalize('NFKC').toLowerCase();
+  if (!/\d/.test(rule)) return;
+  if (/(?:font[._ -]?size|base_size|字号)/u.test(rule)) return 'font.size';
+  if (/(?:\bdpi\b|分辨率)/u.test(rule)) return 'dpi';
+}
+
+function supersedes(higher: DistillRuleCard, lower: DistillRuleCard) {
+  if (higher.sourceSkill.normalize('NFKC').toLowerCase() !== lower.sourceSkill.normalize('NFKC').toLowerCase()) return false;
+  const parameter = setting(higher.content);
+  return (higher.title === lessonSection && parameter !== undefined && parameter === setting(lower.content)) ||
+    conflictingRules(higher.content, lower.content) || similar(grams(higher.content), grams(lower.content));
+}
+
+export function analyzeSkills(skillDirs: string[], options: DistillAnalysisOptions = {}) {
+  const lessons = options.lessons ?? [];
+  if ((!skillDirs.length && !lessons.length) || skillDirs.length > 128) throw new LocalError('请选择技能或已确认的经验。');
+  const corrections = lessons.map(lessonCard);
+  const cards = [...corrections];
+  const parameters: DistillRuleCard[] = [];
   const groups: DistillRuleCard[][] = distillSections.map(() => []);
-  let sourceTokens = 0, sourceBytes = 0;
+  const sources = createHash('sha256');
+  for (const lesson of lessons) sources.update(JSON.stringify([lesson.id, lesson.skillName, lesson.rule, lesson.scope, lesson.projectRoot]));
+  let sourceTokens = corrections.reduce((total, card) => total + card.estimatedTokens, 0), sourceBytes = 0, referenceBytes = 0;
   let unsafe = false;
   const dirs = new Map(skillDirs.map(dir => {
     const absolute = checkedPath(dir);
     return [pathKey(absolute), absolute];
   }));
   for (const [index, dir] of [...dirs.values()].entries()) {
-    const inspection = inspectSkill(dir, options, true);
+    const inspection = inspectSkill(dir, options, true, maxReferenceBytes - referenceBytes, options.expectedHashes?.get(dir));
+    sources.update(JSON.stringify([dir, inspection.report.sha256]));
     sourceTokens += inspection.sourceTokens;
     sourceBytes += inspection.bytes;
-    if (sourceBytes > maxSourceBytes) throw new Error('所选 SKILL.md 合计超过 512 KiB。');
+    referenceBytes += inspection.referenceBytes;
+    if (sourceBytes > maxSourceBytes) throw new LocalError('所选 SKILL.md 合计超过 512 KiB。');
     unsafe ||= inspection.redline;
+    for (const card of inspection.parameters) {
+      const parameter = { ...card, id: index + '-' + card.id };
+      cards.push(parameter);
+      parameters.push(parameter);
+    }
     for (const card of inspection.cards) {
       const base = { ...card, id: index + '-' + card.id };
       if (base.bucket !== 'keep') {
@@ -197,10 +256,17 @@ export function analyzeSkills(skillDirs: string[], options: ScanOptions = {}) {
           groups[section].push(candidate);
         }
       }
-      if (cards.length > 4096) throw new Error('规则条目超过批量分析上限，请减少所选 Skill。');
+      if (cards.length > 4096) throw new LocalError('规则条目超过批量分析上限，请减少所选 Skill。');
     }
   }
-  const candidates = cards.filter(card => card.bucket === 'keep');
+  for (const card of [...parameters, ...groups.flat()]) {
+    const higher = parameters.includes(card) ? corrections : [...corrections, ...parameters];
+    if (higher.some(source => source.bucket === 'keep' && supersedes(source, card))) {
+      card.bucket = 'bloat_degrade';
+      card.reason = '已有优先级更高的用户纠偏或工程参数。';
+    }
+  }
+  const candidates = groups.flat().filter(card => card.bucket === 'keep');
   const languages = candidates.map(card => ({ card, languages: languageRequirements(card.content) })).filter(item => item.languages.length);
   function conflict(card: DistillRuleCard) {
     card.bucket = 'conflict';
@@ -222,39 +288,43 @@ export function analyzeSkills(skillDirs: string[], options: ScanOptions = {}) {
       conflict(right.card);
     }
   }
-  const retained: Set<string>[] = [];
-  const selected = distillSections.map(() => [] as DistillRuleCard[]);
-  // UTF-8 bytes bound byte-level tokenizers conservatively, even after CRLF conversion.
-  let bytes = Buffer.byteLength(renderDistillSections([]).replaceAll('\n', '\r\n'));
+  const selected: DistillRuleCard[] = [];
+  const retained: { card: DistillRuleCard; key: Set<string> }[] = [];
+  const ordered = [...corrections, ...parameters];
   for (let row = 0; row < Math.max(...groups.map(group => group.length)); row++) {
-    for (const [section, group] of groups.entries()) {
-      const card = group[row];
-      if (card?.bucket !== 'keep') continue;
-      const cost = Buffer.byteLength('\r\n- ' + card.content);
-      const key = cost + bytes <= distillLimit ? grams(card.content) : undefined;
-      const duplicate = key !== undefined && retained.some(previous => similar(previous, key));
-      if (duplicate || !key) {
-        card.bucket = 'bloat_degrade';
-        card.reason = duplicate ? '与已保留句子相似。' : '已达到 600 词元的保守上限。';
-        continue;
-      }
-      retained.push(key);
-      selected[section].push(card);
-      bytes += cost;
+    for (const group of groups) if (group[row]) ordered.push(group[row]);
+  }
+  // Count every byte of the CRLF representation, including the managed markers.
+  for (const card of ordered) {
+    if (card.bucket !== 'keep') continue;
+    const key = grams(card.content);
+    const duplicate = retained.some(previous => similar(previous.key, key) &&
+      !conflictingRules(previous.card.content, card.content));
+    if (duplicate || managedRuleBytes(renderDistillSections([...selected, card])) > distillLimit) {
+      card.bucket = 'bloat_degrade';
+      card.reason = duplicate ? '与已保留句子相似。' : '已达到 600 词元的保守上限。';
+      continue;
     }
+    retained.push({ card, key });
+    selected.push(card);
   }
   const managedText = renderDistillSections(selected.flat());
-  const estimatedTokens = estimateTokens(managedText);
-  return { cards, managedText, sourceTokens, estimatedTokens, unsafe,
+  const estimatedTokens = estimateTokens([managedBegin, managedText, managedEnd].join('\n'));
+  return { cards, managedText, sourceTokens, estimatedTokens, unsafe, sourceHash: sources.digest('hex'),
     savedPercent: sourceTokens ? Math.max(0, Math.round(100 * (sourceTokens - estimatedTokens) / sourceTokens)) : 0 };
 }
 
 function renderDistillSections(cards: DistillRuleCard[]) {
-  return distillSections.map(title => '## ' + title + cards.filter(card => card.title === title)
+  const priority = [lessonSection, parameterSection].filter(title => cards.some(card => card.title === title));
+  return [...priority, ...distillSections].map(title => '## ' + title + cards.filter(card => card.title === title)
     .map(card => '\n- ' + card.content).join('')).join('\n\n');
 }
 
-export function distillSelection(result: ReturnType<typeof analyzeSkills>): DistillRuleCard[] {
-  const first = result.cards.find(card => card.bucket === 'keep');
-  return first ? [{ ...first, content: result.managedText, estimatedTokens: result.estimatedTokens }] : [];
+export function distillSelection(result: ReturnType<typeof analyzeSkills>, ids?: string[]): DistillRuleCard[] {
+  const requested = ids && new Set(ids);
+  const selected = result.cards.filter(card => card.bucket === 'keep' && (!requested || requested.has(card.id)));
+  if (requested && selected.length !== requested.size) throw new LocalError('所选规则已变化，请重新分析。');
+  if (!selected.length) return [];
+  const content = requested ? renderDistillSections(selected) : result.managedText;
+  return [{ ...selected[0], content, estimatedTokens: estimateTokens(content) }];
 }
