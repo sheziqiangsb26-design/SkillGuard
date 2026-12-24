@@ -142,17 +142,26 @@ export function SkillDetailDrawer({
                   key={`${hit.ruleId}-${hit.file}-${hit.line}-${idx}`}
                   className="macos-row p-3.5 space-y-2"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <StatusDot color={severityToDot(hit.severity)} size={7} />
-                      <span className="font-mono text-[12px] font-semibold text-[#1D1D1F]">
-                        {hit.ruleId}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+                        <StatusDot color={severityToDot(hit.severity)} size={7} />
+                        <span className="font-mono text-[12px] font-semibold text-[#1D1D1F]">
+                          {hit.ruleId}
+                        </span>
+                      </div>
+                      <span
+                        className="font-mono tabular-nums text-[11px] text-[#6E6E73] truncate min-w-0"
+                        title={`${hit.file}:${hit.line}`}
+                      >
+                        {hit.file}:{hit.line}
                       </span>
-                      <PillTag>{hit.owaspRef}</PillTag>
                     </div>
-                    <span className="font-mono tabular-nums text-[11px] text-[#6E6E73] truncate">
-                      {hit.file}:{hit.line}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <PillTag tone="blue">{hit.owaspRef}</PillTag>
+                      {hit.astRef ? <PillTag tone="indigo">{hit.astRef}</PillTag> : null}
+                      {hit.atlasRef ? <PillTag tone="orange">{hit.atlasRef}</PillTag> : null}
+                    </div>
                   </div>
                   <div className="text-[12.5px] text-[#1D1D1F] leading-snug">
                     {hit.plainReason}

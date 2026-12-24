@@ -285,7 +285,7 @@ test('contract matches SPEC routes and validates real response shapes', async t 
   sandbox(t);
   const spec = readFileSync(join(import.meta.dirname, '../docs/SPEC.md'), 'utf8');
   const routes = [...spec.matchAll(/(GET|POST) (\/api\/[a-z/:_-]+)/g)].map(m => m[0]);
-  for (const extra of ['GET /api/watcher/status', 'GET /api/canary/profiles', 'POST /api/canary/profiles']) {
+  for (const extra of ['GET /api/watcher/status', 'GET /api/canary/profiles', 'POST /api/canary/profiles', 'GET /api/health']) {
     if (!routes.includes(extra)) routes.push(extra);
   }
   assert.deepEqual(Object.values(API_CONTRACT).map(r => r.method + ' ' + r.path).sort(), routes.sort());

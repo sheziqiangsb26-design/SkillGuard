@@ -124,14 +124,14 @@ export function QuarantineView({
                     setDrawerItem(item);
                   }
                 }}
-                className="macos-row macos-row-indented min-h-[50px] px-3.5 md:px-4 py-2 flex items-center justify-between gap-2.5 hover:bg-black/[0.025] cursor-pointer transition-colors"
+                className="macos-row macos-row-indented min-h-[50px] px-4 py-2 flex items-center justify-between gap-2.5 hover:bg-black/[0.025] cursor-pointer transition-colors"
               >
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   <StatusDot color={ratingToDot(item.report.rating)} size={8} />
-                  <span className="text-[13.5px] font-medium text-[#1D1D1F] truncate max-w-[120px] sm:max-w-[180px] shrink-0">
+                  <span className="text-[13.5px] font-medium text-[#1D1D1F] truncate max-w-[170px] shrink-0">
                     {item.skillName}
                   </span>
-                  <span className="hidden sm:inline text-[12.5px] text-[#6E6E73] truncate min-w-0 flex-1">
+                  <span className="text-[12.5px] text-[#6E6E73] truncate min-w-0 flex-1">
                     {firstReason}
                   </span>
                 </div>

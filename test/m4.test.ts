@@ -8,6 +8,7 @@ import { test, type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { fingerprintPrompts } from '../src/canary/fingerprint.ts';
 import { canaryProbes } from '../src/canary/probes.ts';
 import { loadCanaryHistory, runCanary } from '../src/canary/runner.ts';
 import { API_CONTRACT, API_PATHS, type ApiEndpoint, type ApiResponse } from '../src/core/api-contract.ts';
@@ -42,16 +43,17 @@ function mockClient() {
   let i = 0;
   return async (prompt: string, model: string) => {
     assert.equal(model, mockModel);
-    assert.equal(prompt, canaryProbes[i].prompt);
-    return { text: goodAnswers[i++], ttftMs: 200, outputMs: 100, completionTokens: 4 };
+    const index = i++;
+    assert.equal(prompt, index < 8 ? canaryProbes[index].prompt : fingerprintPrompts[index - 8]);
+    return { text: goodAnswers[index] ?? 'sample', ttftMs: 200, outputMs: 100, completionTokens: 4 };
   };
 }
 
-test('MCP negotiates and calls all ten tools, and its companion scans excellent', async t => {
+test('MCP negotiates thirteen tools and its companion scans excellent', async t => {
   const root = sandbox(t);
   const report = scanSkillDir(join(import.meta.dirname, '..', 'skill'));
   assert.equal(report.rating, 'excellent');
-  assert.ok(report.estimatedTokens < 400);
+  assert.ok(report.estimatedTokens < 450);
   const server = createSkillGuardMcpServer({
     scan: { roots: [goodSkill] }, canary: { seed: 0, modelLabel: mockModel, client: mockClient() },
   });
@@ -62,7 +64,7 @@ test('MCP negotiates and calls all ten tools, and its companion scans excellent'
   await client.connect(clientSide);
   const names = ['safe_fetch_skill', 'audit_local_skills', 'check_quarantine',
     'audit_background_actions', 'run_model_canary', 'preview_rule_distill', 'approve_quarantine',
-    'purge_quarantine', 'start_session_canary', 'submit_session_canary'];
+    'purge_quarantine', 'start_session_canary', 'submit_session_canary', 'apply_rule_distill', 'rollback_rule_distill', 'open_dashboard'];
   const listed = await client.listTools();
   assert.deepEqual(listed.tools.map(tool => tool.name).sort(), names.sort());
   async function call(name: string, args: Record<string, unknown> = {}) {
@@ -76,7 +78,7 @@ test('MCP negotiates and calls all ten tools, and its companion scans excellent'
 
   const fetched = await call('safe_fetch_skill', { source: goodSkill }) as QuarantineItem;
   assert.equal(fetched.status, 'quarantined');
-  assert.equal((await call('audit_local_skills') as unknown[]).length, 1);
+  assert.equal((await call('audit_local_skills', { issuesOnly: false }) as unknown[]).length, 1);
   assert.deepEqual(await call('check_quarantine', { id: fetched.id }), fetched);
   assert.equal((await call('audit_background_actions') as { intact: boolean }).intact, true);
   assert.equal((await call('run_model_canary') as { status: string }).status, 'normal');
@@ -96,6 +98,7 @@ test('MCP negotiates and calls all ten tools, and its companion scans excellent'
 test('streamed canaries score normal, drift and downgrade, and persist ordered history', async t => {
   sandbox(t);
   let answers = goodAnswers;
+  let fingerprint = 'fp_baseline';
   let requests = 0;
   const mockFetch: typeof fetch = async (input, init) => {
     assert.equal(String(input), 'https://model.invalid/v1/chat/completions');
@@ -103,19 +106,19 @@ test('streamed canaries score normal, drift and downgrade, and persist ordered h
     const request = JSON.parse(String(init?.body));
     assert.equal(request.model, mockModel);
     assert.equal(request.stream, true);
-    const i = requests++ % canaryProbes.length;
-    assert.equal(request.messages[0].content, canaryProbes[i].prompt);
-    assert.ok(request.max_tokens <= 128);
+    const i = requests++ % (canaryProbes.length + fingerprintPrompts.length);
+    assert.equal(request.messages[0].content, i < 8 ? canaryProbes[i].prompt : fingerprintPrompts[i - 8]);
+    assert.equal(request.max_tokens, i < 8 ? 512 : 64);
     const encode = new TextEncoder();
-    const text = answers[i];
-    const delta = (content: string) => 'data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\r\n\r\n';
+    const text = answers[i] ?? 'sample';
+    const delta = (content: string) => 'data: ' + JSON.stringify({ system_fingerprint: fingerprint,
+      choices: [{ delta: { content } }] }) + '\r\n\r\n';
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        const bytes = encode.encode(delta(text.slice(0, 1)));
+        const bytes = encode.encode(delta(text));
         controller.enqueue(bytes.slice(0, 4));
         controller.enqueue(bytes.slice(4));
-        controller.enqueue(encode.encode(delta(text.slice(1)) +
-          'data: {"choices":[],"usage":{"completion_tokens":4}}\r\n\r\ndata: [DONE]\r\n\r\n'));
+        controller.enqueue(encode.encode('data: {"choices":[],"usage":{"completion_tokens":4}}\r\n\r\ndata: [DONE]\r\n\r\n'));
         controller.close();
       },
     });
@@ -130,15 +133,16 @@ test('streamed canaries score normal, drift and downgrade, and persist ordered h
   assert.equal(baseline.totalScore, 100);
   assert.equal(baseline.probeDetails.length, 8);
   assert.ok(baseline.avgTtftMs >= 0);
-  assert.ok(baseline.tokensPerSec > 0);
+  assert.equal(baseline.tokensPerSec, 0);
   answers = [...goodAnswers.slice(0, 6), '错误', '错误'];
   const drift = await run();
   assert.equal(drift.status, 'drift');
   answers = goodAnswers.map(() => 'incorrect');
+  fingerprint = 'fp_changed';
   const downgraded = await run();
   assert.equal(downgraded.status, 'suspected_downgrade');
   assert.equal(downgraded.totalScore, 0);
-  assert.equal(requests, 24);
+  assert.equal(requests, 42);
   assert.deepEqual(loadCanaryHistory(), [baseline, drift, downgraded]);
   const stored = readFileSync(getPaths().canaryHistory, 'utf8');
   assert.equal(stored.trimEnd().split('\n').length, 3);
@@ -219,6 +223,7 @@ test('real HTTP requests validate every method in the frozen REST contract', asy
     return route.response.parse(data) as ApiResponse<K>;
   }
   assert.deepEqual(await call('canaryProfiles'), []);
+  assert.equal((await call('health')).pid, process.pid);
   assert.deepEqual(await call('updateCanaryProfiles', []), []);
   assert.equal((await call('watcherStatus')).running, false);
   assert.deepEqual(await call('canaryHistory'), []);
@@ -241,6 +246,7 @@ test('real HTTP requests validate every method in the frozen REST contract', asy
   assert.deepEqual(await call('canaryHistory'), [run]);
   assert.equal((await call('overview')).lastCanary?.runId, run.runId);
   const cards = await call('analyze', { skillDir: goodSkill });
+  assert.ok(Array.isArray(cards));
   const targetPath = join(root, 'AGENTS.md');
   writeFileSync(targetPath, '# Existing content');
   assert.match((await call('preview', { cards, targetPath })).diff, /\+<!-- skillguard:rules:begin -->/);
@@ -310,5 +316,5 @@ test('the CLI MCP entry point speaks stdio without extra output', async t => {
   const client = new Client({ name: 'stdio-smoke', version: '1.0.0' });
   t.after(() => client.close());
   await client.connect(transport, { timeout: 5000 });
-  assert.equal((await client.listTools()).tools.length, 10);
+  assert.equal((await client.listTools()).tools.length, 13);
 });

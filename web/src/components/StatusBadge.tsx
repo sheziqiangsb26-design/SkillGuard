@@ -115,9 +115,30 @@ export function decisionToLabel(decision: AuditEntry['decision']): string {
   }
 }
 
-export function PillTag({ children }: { children: string }) {
+export function PillTag({
+  children,
+  tone = 'neutral',
+}: {
+  children: string;
+  tone?: 'neutral' | 'blue' | 'orange' | 'green' | 'red' | 'indigo';
+}) {
+  const toneClass =
+    tone === 'blue'
+      ? 'bg-[#EAF3FF] text-[#0058B0]'
+      : tone === 'indigo'
+        ? 'bg-[#EFF0FF] text-[#4548A8]'
+        : tone === 'orange'
+          ? 'bg-[#FFF3E0] text-[#B25E00]'
+          : tone === 'green'
+            ? 'bg-[#EBF9EE] text-[#156E2E]'
+            : tone === 'red'
+              ? 'bg-[#FFECEB] text-[#C41E14]'
+              : 'bg-[#F2F2F7] text-[#6E6E73]';
+
   return (
-    <span className="inline-flex items-center rounded-[5px] bg-[#F2F2F7] px-1.5 py-[1px] text-[11px] font-medium text-[#6E6E73] shrink-0">
+    <span
+      className={`inline-flex items-center rounded-[5px] px-1.5 py-[1px] text-[11px] font-medium shrink-0 whitespace-nowrap ${toneClass}`}
+    >
       {children}
     </span>
   );

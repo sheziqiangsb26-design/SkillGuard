@@ -1,12 +1,12 @@
 <div align="center">
 
-# SkillGuard v2.0
+# SkillGuard v2.1
 
 **Chat-First, 0-Token Security Screening, Physical Quarantine, Dual-Mode Sentinel & Dual-Track Canary Probing for AI Agent Skills**
 
 [中文文档](README.md) · [English](README_EN.md)
 
-![Version](https://img.shields.io/badge/Version-v2.0-0f172a?style=flat-square)
+![Version](https://img.shields.io/badge/Version-v2.1-0f172a?style=flat-square)
 ![Node.js](https://img.shields.io/badge/Node.js-%3E%3D22.13-339933?style=flat-square&logo=node.js&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?style=flat-square&logo=typescript&logoColor=white)
 ![OWASP](https://img.shields.io/badge/OWASP-ASI01--ASI10_%7C_AST01--AST10-111827?style=flat-square)
@@ -15,71 +15,70 @@
 
 </div>
 
-SkillGuard provides a deterministic local defense layer for AI Agent Skills across **Codex, Antigravity, Claude Code, Orca, and Cursor**. Mount the companion Skill and **10-tool MCP Server** directly inside your agent chat to handle screening and quarantine with **0 scan tokens**, skip official built-in skills by default, enforce tiered runtime hooks, log every sensitive action to a SHA-256 hash-chained ledger, and back up host configs automatically before edits.
+SkillGuard provides a deterministic local defense layer for AI Agent Skills. Use the companion Skill and **13-tool MCP server** in chat to scan skills, manage quarantine, audit activity, distill rules, or open the dashboard. Static scans, MCP configuration audits, and SARIF export cost **0 tokens**. Tiered runtime hooks block high-risk actions and record them in the audit ledger. SkillGuard backs up host configuration and managed rules before editing them.
 
 ---
 
-## Chat-First Entry Point (Skill + 10-Tool MCP)
-
-The recommended way to run SkillGuard is as a **companion Skill + stdio MCP Server** inside **Codex / Antigravity / Claude Code**. **Without opening the desktop dashboard**, you can complete ~90% of day-to-day workflows right in chat: third-party audits, quarantine fetch, approve/purge decisions, sentinel patrol, rule distillation previews, and canary probes.
-
-### All 10 MCP Tools
+## Chat-First Entry Point (Skill + 13-Tool MCP)
 
 | Tool | Read-Only | Description |
 | :--- | :---: | :--- |
 | `safe_fetch_skill` | No | Fetch and scan a third-party skill into quarantine (approval remains separate) |
-| `audit_local_skills` | Yes | 0-token local scan of third-party skills; optional `includeBuiltin: true` includes built-ins |
+| `audit_local_skills` | Yes | Scan third-party skills locally. Returns up to five danger-rated skills, three caution-rated skills, and the normal count. Use `issuesOnly: false` for full results or `includeBuiltin: true` to include built-ins. |
 | `check_quarantine` | Yes | List pending quarantined items or look up a single item by UUID |
 | `approve_quarantine` | No | Approve a safe quarantined item after user confirmation and register its baseline (**never forces `danger`**) |
 | `purge_quarantine` | No | Permanently remove a quarantined copy after user confirmation |
 | `audit_background_actions` | No | Run the `<5ms` incremental trust-baseline check and verify the SHA-256 hash-chained ledger |
 | `start_session_canary` | No | Track 1: generate a one-time 8-probe blind session challenge (10-minute TTL, answers stay in memory) |
 | `submit_session_canary` | No | Track 1: submit answers for deterministic local grading and ledger anti-cheat verification (no raw TTFT) |
-| `run_model_canary` | No | Track 2: run the 8-probe API check against a configured profile only when explicitly approved (uses tokens) |
-| `preview_rule_distill` | Yes | Preview a unified diff and estimated token savings for applying `keep` rule cards |
+| `run_model_canary` | No | Run eight reasoning probes and six behavior fingerprint prompts against a configured profile with user approval (uses API quota) |
+| `preview_rule_distill` | Yes | Preview a unified diff for `skillDir` or `skillDirs` |
+| `apply_rule_distill` | No | Rescan the sources and write approved managed rules to `AGENTS.md` in the server's current directory |
+| `rollback_rule_distill` | No | Restore `AGENTS.md` from `backupPath` if the file has had no subsequent edits |
+| `open_dashboard` | No | Open `skills`, `quarantine`, `distill`, `canary`, or `audit`. Use `openBrowser: false` to return the URL only. |
 
 > **Prompt-Injection Escalation Guard**: Items rated `danger` or hitting a redline **cannot be force-approved via MCP** (`approve_quarantine` refuses and returns instructions). They require explicit human confirmation in a local terminal (`skillguard quarantine approve <id> <target-dir> --force`) or in the local web dashboard.
 
 ### Minimal Redacted Reply Examples (3–6 Lines)
 
-The MCP server strictly redacts returned summaries (no raw tool arguments, file names, stack traces, or untrusted evidence strings). The companion Skill responds in 3–6 concise lines:
+The MCP server redacts returned summaries and appends a navigation line. Structured evidence is available on request. The examples below translate the companion Skill's Simplified Chinese summaries.
 
 ```text
 Scanned 81 skills (third-party only).
-0 danger, 3 caution.
-Inspect details or preview rule distillation for a specific skill.
+0 danger, 3 caution, 78 normal.
+Shortcuts — Scan skills / Quarantine / Audit activity / Distill rules / Test models / Open dashboard
 ```
 
 ```text
 Danger or redline hit: MCP approval is blocked.
 Confirm locally in the dashboard or run in your terminal:
 skillguard quarantine approve <id> <targetDir> --force
+Shortcuts — Scan skills / Quarantine / Audit activity / Distill rules / Test models / Open dashboard
 ```
 
-### Mount MCP & Companion `skill/SKILL.md` (Only 295 Tokens)
+### Connect an MCP Host
 
-Standard stdio MCP configuration (Claude Code, Antigravity, Cursor, Orca):
+After building from source, use `node dist/cli.js` in place of `skillguard` if the executable is outside your PATH. `setup` generates the stdio configuration for the local Node and SkillGuard executables.
 
-```json
-{
-  "mcpServers": {
-    "skillguard": {
-      "command": "npx",
-      "args": ["skillguard", "mcp"]
-    }
-  }
-}
+```bash
+skillguard setup --target all --print-only
+skillguard setup --target codex
+skillguard setup --rollback <backup-path>
 ```
 
-**Codex** (`~/.codex/config.toml`):
+| `--target` | Configuration behavior |
+| --- | --- |
+| `codex` | Maintain the `# skillguard:mcp:begin/end` block at the end of `config.toml`. A server name collision stops the update. |
+| `claude` | Back up and update the user-level `.claude.json` if it is plain JSON. Print a snippet for commented files. |
+| `antigravity` | Update `~/.gemini/config/mcp_config.json` or an existing `~/.gemini/antigravity/mcp_config.json`. |
+| `orca` | Update an existing MCP JSON file or a supported local registry. Alternatively, paste the printed JSON into Settings → MCP servers → Add server. |
+| `dsh` | Print a `cordis.patch.yml` snippet to merge into the target profile before restarting DeepSeek Harness. |
+| `t3code` | Print a configuration to add under Settings → Tools in the target T3 Code environment. |
+| `all` | Report the outcome for each detected host. |
 
-```toml
-[mcp_servers.skillguard]
-command = "npx"
-args = ["skillguard", "mcp"]
-```
+`--print-only` works for any target. DeepSeek Harness and T3 Code always print configuration for manual setup. For supported writes, pass the returned `backupPath` to `setup --rollback` to verify and restore the original file.
 
-Copy [`skill/SKILL.md`](skill/SKILL.md) to your host skill directory (e.g., `~/.claude/skills/skillguard/SKILL.md`, `~/.agents/skills/skillguard/SKILL.md`, or `~/.codex/skills/skillguard/SKILL.md`). It measures only **295 tokens**, self-scans as `excellent`, and activates only for relevant security tasks.
+Copy the companion file into your host's skill directory, such as `~/.agents/skills/skillguard/`, `~/.claude/skills/skillguard/`, or `~/.dsh/skills/skillguard/`. It uses fewer than 450 estimated tokens, self-scans as `excellent`, and activates for the listed security tasks. [Companion SKILL.md](skill/SKILL.md)
 
 ---
 
@@ -116,6 +115,8 @@ All local state lives under `~/.skillguard/` (overridable via `SKILLGUARD_HOME` 
 
 ## Industry Security Benchmarks & OWASP Mapping
 
+Each scan finding carries `owaspRef` (OWASP ASI), `astRef` (OWASP AST), and `atlasRef` (MITRE ATLAS). Use the identifiers to interpret findings and locate the relevant mitigations. [Full rule mapping and references](README.md#权威安全检查标准来源与溯源矩阵)
+
 Building on R1–R10, v2.0 adds 4 industry-aligned rules inspired by **NVIDIA SkillSpector**, **OWASP Agentic Skills Top 10 (`AST01–AST10`)**, and **Snyk Agent Scan (formerly Invariant `mcp-scan`)**: `SG-TXF-01`, `SG-AST-05`, `SG-SPC-01`, and `SG-SPC-02`.
 
 | Category | Scope & Threat Patterns | OWASP / Benchmark Ref | Rule IDs | Default Policy |
@@ -137,6 +138,10 @@ Building on R1–R10, v2.0 adds 4 industry-aligned rules inspired by **NVIDIA Sk
 - **`SG-AST-05` (Remote Dynamic Prompt Fetch)**: Aligned with OWASP `AST05`, catches instructions directing agents to fetch and immediately obey live remote prompts, rules, or `SKILL.md` files.
 - **`SG-SPC-01` (Privilege vs. Description Mismatch)**: Inspired by NVIDIA SkillSpector and OWASP `AST03`, flags scripts executing shell commands or writing configs when the manifest claims read-only or text-only behavior.
 - **`SG-SPC-02` (Unofficial Registry & Install-Hook Hijacking)**: Aligned with OWASP `AST02`, catches redirected `pip --index-url` / `npm --registry` targets and `package.json` `preinstall`/`postinstall` hooks performing remote downloads.
+
+### Local MCP Configuration Audit and SARIF
+
+`skillguard scan --mcp --format sarif` reads supported MCP configuration files locally and redacts credentials. The SARIF report includes rule IDs, redacted messages, file locations, and all three reference tags. Skill scans use Babel to parse JavaScript and TypeScript companion files. Decoding of Base64 or hex strings is bounded to recognized contexts, with printable text checked against redline rules. [OASIS SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/sarif-v2.1.0-os.html)
 
 ### Scoring & Rating Thresholds
 
@@ -173,7 +178,11 @@ Building on R1–R10, v2.0 adds 4 industry-aligned rules inspired by **NVIDIA Sk
 | Efficiency | `efficiency-conflict` | `caution` | `SG-BLT-03`, `SG-BLT-04` | Pass (Warning) |
 | Efficiency | `efficiency-micromanage` | `caution` | `SG-BLT-02` | Pass (Warning) |
 
-### Latest Measured Results (v2.0)
+### Automated Verification (v2.1)
+
+Backend and frontend type checks and builds passed. `npm test` passed 91 of 91 tests, including `GET /api/health`, 28 local SSE requests across two sequential profiles, and all 25 findings across 14 red-team fixtures. Every finding carries `owaspRef`, `astRef`, and `atlasRef`.
+
+### Historical Measured Results (v2.0)
 
 - **Build & Test Suite**: `tsc`, `npm run build`, and `web` type-check/build pass with **0 errors**; `npm test` passes **75 / 75** tests.
 - **Third-Party Local Scan**: **81** real third-party skills scanned in **0.7–0.9 s** (`889 ms`), **0 tokens** (with `--include-builtin`, 1,026 total skills scanned in **1.59 s**).
@@ -192,7 +201,7 @@ Building on R1–R10, v2.0 adds 4 industry-aligned rules inspired by **NVIDIA Sk
 
 ## Dual-Track Canary Probing (GPT & Gemini)
 
-SkillGuard v2.0 ships two complementary **8-probe** canary tracks to catch reasoning regressions, drift, or routing downgrades:
+SkillGuard offers an eight-question blind session check in MCP and an API benchmark in the dashboard or CLI. The API benchmark also measures response timing and behavior drift.
 
 ### Track 1 | Zero-API-Key Blind Session Canary
 
@@ -230,8 +239,10 @@ Configure OpenAI (GPT) and Google Gemini (native or OpenAI-compatible) profiles 
 With the corresponding environment variables exported, compare score, TTFT, and `tokens/s` in one command:
 
 ```bash
-npx skillguard canary --profile gpt --profile gemini
+skillguard canary --profile gpt --profile gemini
 ```
+
+Profiles run sequentially. Each profile sends one request on its own to measure time to the first visible token, then sends the remaining requests with four workers. Eight reasoning prompts count toward the score. Six short prompts provide `behaviorHash` and `driftRate` for comparison with prior normal runs of the same configuration. Supported endpoints also report `responseModel` and `systemFingerprint`. A score drop of at least 25 points accompanied by a timing, speed, or fingerprint signal can produce `suspected_downgrade`. [OpenAI streaming response fields](https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events/)
 
 ---
 
@@ -251,22 +262,36 @@ npm --prefix web ci
 npm --prefix web run build
 ```
 
-### All 10 CLI Subcommands
+### CLI Subcommands
 
 Use `npx skillguard` once published/linked (or `node ./dist/cli.js` from a local checkout):
 
 | Subcommand | Example | Description |
 | :--- | :--- | :--- |
-| `scan` | `npx skillguard scan --all [--include-builtin] [--pretty]` / `scan <skill-dir>` | 0-token scan of third-party skills (optionally including built-ins) |
+| `scan` | `skillguard scan --all --pretty` / `skillguard scan --mcp --format sarif` | Scan local skills or audit MCP config files with optional SARIF export |
 | `watch` | `npx skillguard watch [--notify] [--include-builtin]` | Daemon watching third-party skill directories with desktop alerts |
 | `fetch` | `npx skillguard fetch <source>` | Safely fetch a third-party skill (path/URL/Git) into quarantine and scan it |
 | `quarantine` | `npx skillguard quarantine list` / `approve <id> <target-dir> [--force]` / `purge <id>` | Inspect, approve (registers SHA-256 baseline), or purge quarantined items |
 | `audit` | `npx skillguard audit` | Verify the local SHA-256 hash-chained ledger and list flagged anomalies |
-| `canary` | `npx skillguard canary [--profile gpt --profile gemini] [--history]` | Run 8-probe multi-profile API benchmarks or inspect history |
+| `canary` | `skillguard canary --profile gpt --profile gemini` / `skillguard canary --history` | Run eight reasoning and six fingerprint probes per profile or inspect history |
 | `distill` | `npx skillguard distill analyze\|preview\|apply\|rollback ...` | Split skills into rule cards, preview diffs, apply with backup, or rollback |
 | `hook` | `npx skillguard hook check [command]` / `install\|uninstall\|rollback <path>` | Inspect a shell command (with sliding-window detection) or manage host `hooks.json` |
-| `mcp` | `npx skillguard mcp` | Start the stdio MCP Server exposing 10 security tools |
-| `ui` | `npx skillguard ui [--port 4319]` | Launch the macOS System Settings–style local Web dashboard (`127.0.0.1` only) |
+| `mcp` | `skillguard mcp` | Start the stdio MCP server with 13 tools |
+| `setup` | `skillguard setup --target all --print-only` | Detect MCP hosts and print configuration. Omit `--print-only` to apply supported updates. |
+| `ui` | `skillguard ui --open --idle-timeout 1800000` | Open the local dashboard. The timeout is in milliseconds. |
+
+### Batch Distillation into `AGENTS.md`
+
+```bash
+skillguard distill analyze ./skills/review ./skills/testing
+skillguard distill preview ./skills/review ./skills/testing --target ./AGENTS.md
+skillguard distill apply ./skills/review ./skills/testing --target ./AGENTS.md
+skillguard distill rollback <backup-path>
+```
+
+Batch analysis strips examples and code blocks, deduplicates sentences at a 3-gram Jaccard similarity of `0.65` or higher, and flags action and output-language conflicts. It groups the retained rules by scope, core rules, workflow, and acceptance checks. It caps the managed text at 600 UTF-8 bytes as a conservative token budget. REST requests with `skillDir` return the original card array. Requests with `skillDirs` return the batch analysis object.
+
+MCP `apply_rule_distill` rereads the sources and scans the combined rules before writing. Conflicts or redlines in the sources, or any finding outside `R7_BLOAT` in the combined rules, block the write. MCP apply and rollback are limited to `AGENTS.md` in the server's current directory and declare `destructiveHint: true`.
 
 ### Install Tiered YOLO Runtime Hooks
 
@@ -286,13 +311,13 @@ Tiered policy (low-noise by design):
 
 ### macOS System Settings–Style Local Web Dashboard
 
-Run `npx skillguard ui` and open `http://127.0.0.1:4319`. The v2.0 dashboard adopts a clean **macOS System Settings (Inset Grouped)** aesthetic free of clutter and helper captions, paired with a **right-side slide-over detail drawer**, verified on both `1440×900` desktop and `375×812` mobile viewports:
+Run `skillguard ui --open` to open `http://127.0.0.1:4319`. `open_dashboard` checks `/api/health` before reusing or starting a dashboard on ports `4319–4339`. Background instances stop after 30 minutes of inactivity. Links can include `#skills`, `#quarantine`, `#distill`, `#canary`, or `#audit`.
 
 1. **Overview**: Defaults to third-party skills (toggle for built-ins), 4-tier rating breakdown, security/efficiency progress bars, one-click 0-token rescan, and slide-over evidence drawer.
 2. **Quarantine Gate**: Fetch untrusted skills into quarantine, review findings, approve (with a single-line warning for forced danger approvals), or purge.
 3. **Tamper-Evident Ledger**: Hash-chain integrity status, sentinel alerts, and flagged background actions.
-4. **Canary Probes**: Manage GPT / Gemini profiles (`apiKeyEnv` only) and compare Track 1 blind and Track 2 API scores, TTFT, and throughput.
-5. **Distill Workshop**: Categorize rules into keep / bloat / conflict cards, preview unified diffs, apply inside managed blocks with automatic backup, and rollback anytime.
+4. **Canary Probes** shows behavior fingerprints, drift, system fingerprint status, and scores from the eight reasoning probes.
+5. **Distill Workshop** supports selecting multiple skills, reviewing conflicts, previewing the diff, and restoring a backup.
 
 ---
 

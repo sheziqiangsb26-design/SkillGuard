@@ -10,11 +10,11 @@ export function PageHeader({
   actions?: ReactNode;
 }) {
   return (
-    <div className="flex items-center justify-between gap-3 mb-4">
-      <h1 className="text-[20px] font-semibold tracking-tight text-[#1D1D1F] leading-tight">
+    <div className="flex flex-wrap items-center justify-between gap-2.5 mb-4">
+      <h1 className="text-[19px] font-semibold tracking-tight text-[#1D1D1F] leading-tight shrink-0">
         {title}
       </h1>
-      {actions ? <div className="flex items-center gap-2.5 shrink-0">{actions}</div> : null}
+      {actions ? <div className="flex items-center gap-2 shrink-0 flex-wrap">{actions}</div> : null}
     </div>
   );
 }
@@ -29,11 +29,11 @@ export function MetricStrip({ items }: { items: [MetricItem, MetricItem, MetricI
   return (
     <div className="macos-group grid grid-cols-4 divide-x divide-[#E5E5EA] mb-4">
       {items.map((item) => (
-        <div key={item.label} className="px-3 py-2.5 md:px-4 md:py-3 min-w-0">
-          <div className="text-[11px] md:text-[12px] text-[#6E6E73] truncate">{item.label}</div>
+        <div key={item.label} className="px-3.5 py-2.5 min-w-0">
+          <div className="text-[11.5px] text-[#6E6E73] truncate">{item.label}</div>
           <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
             {item.dot ? <StatusDot color={item.dot} size={7} /> : null}
-            <span className="font-mono tabular-nums text-[15px] md:text-[18px] font-semibold text-[#1D1D1F] truncate">
+            <span className="font-mono tabular-nums text-[17px] font-semibold text-[#1D1D1F] truncate">
               {item.value}
             </span>
           </div>
@@ -53,18 +53,14 @@ export function SegmentedControl<T extends string>({
   options,
   value,
   onChange,
-  fullWidthOnMobile = false,
 }: {
   options: Array<SegmentOption<T>>;
   value: T;
   onChange: (next: T) => void;
-  fullWidthOnMobile?: boolean;
 }) {
   return (
     <div
-      className={`inline-flex items-center rounded-[8px] bg-[#E3E3E8]/85 p-[2px] max-w-full overflow-x-auto no-scrollbar ${
-        fullWidthOnMobile ? 'w-full sm:w-auto' : ''
-      }`}
+      className="inline-flex items-center rounded-[8px] bg-[#E3E3E8]/85 p-[2px] max-w-full overflow-x-auto no-scrollbar shrink-0"
       role="tablist"
     >
       {options.map((opt) => {
@@ -76,7 +72,7 @@ export function SegmentedControl<T extends string>({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(opt.value)}
-            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1 rounded-[6px] px-2.5 py-1 text-[12px] leading-none transition-all whitespace-nowrap ${
+            className={`inline-flex items-center justify-center gap-1 rounded-[6px] px-2.5 py-1 text-[12px] leading-none transition-all whitespace-nowrap ${
               active
                 ? 'bg-white text-[#1D1D1F] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.08),0_0_0_0.5px_rgba(0,0,0,0.04)]'
                 : 'text-[#6E6E73] hover:text-[#1D1D1F]'
@@ -216,7 +212,7 @@ export function SlideDrawer({
         aria-hidden="true"
       />
       <aside
-        className="relative z-10 flex h-full w-full md:w-[440px] md:max-w-[92vw] flex-col bg-[#F5F5F7] md:border-l md:border-black/[0.08] shadow-2xl"
+        className="relative z-10 flex h-full w-[420px] max-w-[90vw] flex-col bg-[#F5F5F7] border-l border-black/[0.08] shadow-2xl"
         role="dialog"
         aria-modal="true"
         aria-label={title}

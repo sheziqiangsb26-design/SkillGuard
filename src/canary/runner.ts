@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import { z } from 'zod';
 import { canarySchema } from '../core/api-contract.ts';
@@ -7,6 +7,7 @@ import { getPaths } from '../core/paths.ts';
 import { locked, readOptional } from '../core/storage.ts';
 import type { CanaryRunResult } from '../core/types.ts';
 import { estimateTokens } from '../scanner/bloat.ts';
+import { behaviorDrift, behaviorFingerprint, fingerprintPrompts } from './fingerprint.ts';
 import { generateCanaryProbes, type CanaryProbe } from './probes.ts';
 
 interface Completion {
@@ -14,6 +15,11 @@ interface Completion {
   ttftMs: number;
   outputMs: number;
   completionTokens: number;
+  totalTokens?: number;
+  responseModel?: string;
+  systemFingerprint?: string;
+  responseModelChanged?: boolean;
+  fingerprintChanged?: boolean;
 }
 
 export interface CanaryOptions {
@@ -28,8 +34,11 @@ export interface CanaryOptions {
 }
 
 const chunkSchema = z.object({
-  choices: z.array(z.object({ delta: z.object({ content: z.string().nullish() }) })).optional(),
-  usage: z.object({ completion_tokens: z.int().nonnegative() }).nullish(),
+  choices: z.array(z.object({ delta: z.object({ content: z.string().nullish() }).optional(),
+    finish_reason: z.string().nullish() })).optional(),
+  usage: z.object({ completion_tokens: z.int().nonnegative(), total_tokens: z.int().nonnegative().optional(),
+    completion_tokens_details: z.object({ reasoning_tokens: z.int().nonnegative().nullish() }).nullish() }).nullish(),
+  model: z.string().nullish(), system_fingerprint: z.string().nullish(),
   error: z.unknown().optional(),
 });
 
@@ -38,9 +47,15 @@ const geminiChunk = z.object({
     content: z.object({ parts: z.array(z.object({ text: z.string().optional(), thought: z.boolean().optional() })).optional() }).optional(),
     finishReason: z.string().optional(),
   })).optional(),
-  usageMetadata: z.object({ candidatesTokenCount: z.int().nonnegative().optional() }).optional(),
+  usageMetadata: z.object({ candidatesTokenCount: z.int().nonnegative().optional(),
+    totalTokenCount: z.int().nonnegative().optional() }).optional(),
+  modelVersion: z.string().nullish(),
   error: z.unknown().optional(),
 });
+
+function metadata(value: string | null | undefined) {
+  if (value && /^[a-z\d][a-z\d_.:/-]{0,159}$/i.test(value) && canaryLabel.safeParse(value).success) return value;
+}
 
 async function streamCompletion(response: Response, started: number, native: boolean): Promise<Completion> {
   if (!response.ok) throw new Error('模型端点请求失败，HTTP ' + response.status);
@@ -51,7 +66,9 @@ async function streamCompletion(response: Response, started: number, native: boo
   const decoder = new TextDecoder();
   let text = '', buffer = '', bytes = 0, done = false;
   let finished = false;
-  let first: number | undefined, last: number | undefined, tokens: number | undefined;
+  let first: number | undefined, last: number | undefined, tokens: number | undefined, totalTokens: number | undefined;
+  let responseModel: string | undefined, systemFingerprint: string | undefined;
+  let responseModelChanged = false, fingerprintChanged = false;
   function processEvent(event: string) {
     const data = event.split(/\r?\n/).filter(line => line.startsWith('data:'))
       .map(line => line.slice(5).trimStart()).join('\n');
@@ -59,18 +76,29 @@ async function streamCompletion(response: Response, started: number, native: boo
     if (data === '[DONE]') { done = true; return; }
     const parsed = JSON.parse(data);
     let content: string | null | undefined;
-    if (parsed.error) throw new Error('模型端点报告流式请求失败。');
+    let model: string | undefined, fingerprint: string | undefined;
+    if (parsed?.error) throw new Error('模型端点报告流式请求失败。');
     if (native) {
       const chunk = geminiChunk.parse(parsed);
       const candidate = chunk.candidates?.[0];
       tokens = chunk.usageMetadata?.candidatesTokenCount ?? tokens;
+      totalTokens = chunk.usageMetadata?.totalTokenCount ?? totalTokens;
+      model = metadata(chunk.modelVersion);
       content = candidate?.content?.parts?.filter(part => !part.thought).map(part => part.text ?? '').join('');
       finished ||= !!candidate?.finishReason;
     } else {
       const chunk = chunkSchema.parse(parsed);
-      tokens = chunk.usage?.completion_tokens ?? tokens;
-      content = chunk.choices?.[0]?.delta.content;
+      if (chunk.usage) tokens = Math.max(0, chunk.usage.completion_tokens - (chunk.usage.completion_tokens_details?.reasoning_tokens ?? 0));
+      totalTokens = chunk.usage?.total_tokens ?? totalTokens;
+      model = metadata(chunk.model);
+      fingerprint = metadata(chunk.system_fingerprint);
+      content = chunk.choices?.[0]?.delta?.content;
+      finished ||= !!chunk.choices?.[0]?.finish_reason;
     }
+    responseModelChanged ||= model !== undefined && responseModel !== undefined && responseModel !== model;
+    fingerprintChanged ||= fingerprint !== undefined && systemFingerprint !== undefined && systemFingerprint !== fingerprint;
+    responseModel ??= model;
+    systemFingerprint ??= fingerprint;
     if (content) {
       last = performance.now();
       first ??= last;
@@ -97,9 +125,10 @@ async function streamCompletion(response: Response, started: number, native: boo
     reader.releaseLock();
   }
   return {
-    text, ttftMs: (first ?? performance.now()) - started,
+    text, ttftMs: first === undefined ? 0 : first - started,
     outputMs: first === undefined || last === undefined ? 0 : last - first,
-    completionTokens: tokens ?? estimateTokens(text),
+    completionTokens: tokens ?? estimateTokens(text), totalTokens, responseModel, systemFingerprint,
+    responseModelChanged, fingerprintChanged,
   };
 }
 
@@ -130,22 +159,25 @@ function makeClient(options: CanaryOptions, model: string) {
     endpoint.pathname = root.endsWith('/chat/completions') ? root : root + '/chat/completions';
     if (apiKey) headers.Authorization = 'Bearer ' + apiKey;
   }
-  const send = options.fetch ?? globalThis.fetch;
-  return async (prompt: string) => {
+  const fetcher = options.fetch ?? globalThis.fetch;
+  const baselineKey = createHash('sha256').update(JSON.stringify([options.provider, endpoint.origin, endpoint.pathname])).digest('hex');
+  const send = async (prompt: string, maxTokens: number, signal: AbortSignal) => {
     const body = native ? {
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0, maxOutputTokens: 128 },
+      generationConfig: { temperature: 0, maxOutputTokens: maxTokens },
     } : {
       model, messages: [{ role: 'user', content: prompt }],
-      ...(/^(?:gpt-5|o[134])/.test(model) ? { max_completion_tokens: 128 } : { temperature: 0, max_tokens: 128 }),
+      ...(/^(?:gpt-5|o[134])/.test(model) ? { max_completion_tokens: maxTokens } : { temperature: 0, max_tokens: maxTokens }),
       stream: true, stream_options: { include_usage: true },
     };
     const started = performance.now();
-    const response = await send(endpoint, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30_000), headers, body: JSON.stringify(body),
+    const response = await fetcher(endpoint, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
+      headers, body: JSON.stringify(body),
     });
     return streamCompletion(response, started, native);
   };
+  return { send, baselineKey };
 }
 
 function readHistory(path: string): CanaryRunResult[] {
@@ -167,17 +199,12 @@ function median(values: number[]) {
   return (sorted[middle] + sorted[Math.floor((sorted.length - 1) / 2)]) / 2;
 }
 
-function statusFor(score: number, ttft: number, speed: number, baseline: CanaryRunResult[]) {
-  const scoreDrop = baseline.length ? median(baseline.map(run => run.totalScore)) - score : 0;
-  if (score <= 50 || scoreDrop >= 30) return 'suspected_downgrade';
-  if (score < 83 || scoreDrop >= 15) return 'drift';
-  if (baseline.length) {
-    const typicalTtft = median(baseline.map(run => run.avgTtftMs));
-    const typicalSpeed = median(baseline.map(run => run.tokensPerSec));
-    if (ttft > Math.max(typicalTtft * 2, typicalTtft + 250) ||
-      (speed > 0 && typicalSpeed > 0 && speed < typicalSpeed / 2)) return 'drift';
-  }
-  return 'normal';
+function timingChange(value: number | undefined, history: number[], ratio: number, difference: number) {
+  const measured = history.filter(sample => sample > 0);
+  if (!value || !measured.length) return { higher: false, lower: false };
+  const typical = median(measured);
+  return { higher: value >= Math.max(typical * ratio, typical + difference),
+    lower: value <= Math.min(typical / ratio, typical - difference) };
 }
 
 export function gradeProbe(probe: CanaryProbe, answer: string, ttftMs = 0) {
@@ -197,44 +224,88 @@ export async function runCanary(options: CanaryOptions = {}): Promise<CanaryRunR
     options = { ...options, modelLabel: profile.model, provider: profile.provider, apiUrl: profile.apiUrl, apiKey };
   }
   const modelLabel = canaryLabel.parse(options.modelLabel ?? process.env.SKILLGUARD_MODEL ?? process.env.OPENAI_MODEL);
-  const client = options.client ?? makeClient({
-    ...options, provider: options.provider ?? (/^(?:models\/)?gemini-/i.test(modelLabel) ? 'gemini' : 'openai'),
-  }, modelLabel);
-  const probeDetails: CanaryRunResult['probeDetails'] = [];
-  let outputMs = 0, completionTokens = 0;
-  for (const probe of generateCanaryProbes(options.seed)) {
-    const reply = await client(probe.prompt, modelLabel);
-    probeDetails.push(gradeProbe(probe, reply.text, reply.ttftMs));
-    if (reply.outputMs > 0) {
-      outputMs += reply.outputMs;
-      completionTokens += reply.completionTokens;
+  const provider = options.provider ?? (/^(?:models\/)?gemini-/i.test(modelLabel) ? 'gemini' : 'openai');
+  const client = options.client;
+  const transport = client ? { send: (prompt: string) => client(prompt, modelLabel),
+    baselineKey: createHash('sha256').update('client:' + provider).digest('hex') } : makeClient({ ...options, provider }, modelLabel);
+  const reasoning = generateCanaryProbes(options.seed);
+  const prompts = [...reasoning.map(probe => probe.prompt), ...fingerprintPrompts];
+  const replies = new Array<Completion>(prompts.length);
+  const abort = new AbortController();
+  const started = performance.now();
+  const send = (index: number) => transport.send(prompts[index], index < reasoning.length ? 512 : 64, abort.signal);
+  replies[0] = await send(0);
+  let next = 1;
+  async function worker() {
+    while (!abort.signal.aborted && next < prompts.length) {
+      const index = next++;
+      try { replies[index] = await send(index); }
+      catch (error) { abort.abort(error); }
     }
   }
+  await Promise.all(Array.from({ length: 4 }, worker));
+  if (abort.signal.aborted) throw abort.signal.reason;
+  const durationMs = Math.round(performance.now() - started);
+  const probeDetails = reasoning.map((probe, i) => gradeProbe(probe, replies[i].text, replies[i].ttftMs));
+  const timed = replies.slice(0, reasoning.length).filter(reply => reply.outputMs > 0);
+  const outputMs = timed.reduce((sum, reply) => sum + reply.outputMs, 0);
+  const completionTokens = timed.reduce((sum, reply) => sum + reply.completionTokens, 0);
   const tokensPerSec = outputMs ? Math.round(completionTokens * 1000 / outputMs) : 0;
-  return recordCanary({ modelLabel, mode: 'api', profileName: options.profile, probeDetails, tokensPerSec });
+  const responseModels = new Set(replies.map(reply => metadata(reply.responseModel)).filter(Boolean));
+  const fingerprints = new Set(replies.map(reply => metadata(reply.systemFingerprint)).filter(Boolean));
+  const totalTokens = replies.every(reply => reply.totalTokens !== undefined) ?
+    replies.reduce((sum, reply) => sum + (reply.totalTokens ?? 0), 0) : undefined;
+  return recordCanary({ modelLabel, mode: 'api', profileName: options.profile, probeDetails, tokensPerSec,
+    coldTtftMs: replies[0].ttftMs > 0 ? Math.round(replies[0].ttftMs) : undefined, durationMs, totalTokens,
+    baselineKey: transport.baselineKey, ...behaviorFingerprint(replies.slice(reasoning.length).map(reply => reply.text)),
+    responseModel: responseModels.values().next().value, systemFingerprint: fingerprints.values().next().value,
+    responseModelChanged: responseModels.size > 1 || replies.some(reply => reply.responseModelChanged),
+    fingerprintChanged: fingerprints.size > 1 || replies.some(reply => reply.fingerprintChanged),
+  });
 }
 
-export function recordCanary(input: Pick<CanaryRunResult, 'modelLabel' | 'mode' | 'assistedFlag' | 'profileName' | 'probeDetails' | 'tokensPerSec'>): CanaryRunResult {
-  const { modelLabel, mode, assistedFlag, profileName, probeDetails, tokensPerSec } = input;
+type CanaryMeasurement = Omit<CanaryRunResult, 'runId' | 'timestamp' | 'status' | 'totalScore' | 'avgTtftMs' | 'summary' | 'driftRate'>;
+
+export function recordCanary(input: CanaryMeasurement): CanaryRunResult {
+  const { modelLabel, mode, assistedFlag, profileName, probeDetails, tokensPerSec, behaviorSamples,
+    fingerprintChanged: mixedFingerprint, responseModelChanged: mixedModel, ...measurements } = input;
   const path = getPaths().canaryHistory;
   const totalScore = Math.round(100 * probeDetails.filter(probe => probe.passed).length / probeDetails.length);
   const avgTtftMs = Math.round(probeDetails.reduce((sum, probe) => sum + probe.ttftMs, 0) / probeDetails.length);
   return locked(path, () => {
     const baseline = readHistory(path).filter(run => run.modelLabel === modelLabel &&
-      (run.mode ?? 'api') === mode && run.profileName === profileName && !run.assistedFlag && run.status === 'normal').slice(-5);
-    const status = statusFor(totalScore, avgTtftMs, tokensPerSec, baseline);
+      (run.mode ?? 'api') === mode && run.profileName === profileName && run.baselineKey === input.baselineKey &&
+      !run.assistedFlag && run.status === 'normal').slice(-5);
+    const lastModel = baseline.findLast(run => run.responseModel)?.responseModel;
+    const lastFingerprint = baseline.findLast(run => run.systemFingerprint)?.systemFingerprint;
+    const responseModelChanged = mixedModel || (input.responseModel && lastModel ? input.responseModel !== lastModel : undefined);
+    const fingerprintChanged = mixedFingerprint || (input.systemFingerprint && lastFingerprint ? input.systemFingerprint !== lastFingerprint : undefined);
+    const differences = behaviorSamples ? baseline.flatMap(run => run.behaviorSamples ?
+      [behaviorDrift(behaviorSamples, run.behaviorSamples)] : []) : [];
+    const driftRate = differences.length ? median(differences) : undefined;
+    const speed = timingChange(tokensPerSec, baseline.map(run => run.tokensPerSec), 1.8, 10);
+    const cold = timingChange(input.coldTtftMs, baseline.map(run => run.coldTtftMs ?? 0), 1.8, 50);
+    const fingerprintDrift = (driftRate ?? 0) >= 1 / 3;
+    const scoreDrop = baseline.length ? median(baseline.map(run => run.totalScore)) - totalScore : 0;
+    const corroborated = speed.higher || cold.lower || fingerprintDrift || fingerprintChanged || responseModelChanged;
+    const status = mode === 'api' && scoreDrop >= 25 && corroborated ? 'suspected_downgrade' :
+      totalScore < 83 || scoreDrop >= 15 || corroborated || speed.lower || cold.higher ? 'drift' : 'normal';
     const summaries = {
       normal: '本次探针表现正常。',
       drift: '本次答题或响应表现有波动，可手动复测。',
-      suspected_downgrade: '本次探针答错多道题，当前模型能力可能下降。',
+      suspected_downgrade: '推理得分低于历史基线，且延迟、速度或指纹出现异常。',
     };
+    const available = Object.fromEntries(Object.entries(measurements).filter(([, value]) => value !== undefined));
     const result = canarySchema.parse({
-      runId: randomUUID(), timestamp: new Date().toISOString(), modelLabel, status, totalScore,
-      avgTtftMs, tokensPerSec, mode, ...(profileName ? { profileName } : {}),
-      ...(mode === 'session_blind' ? { assistedFlag } : {}),
+      ...available, runId: randomUUID(), timestamp: new Date().toISOString(), modelLabel, mode, probeDetails,
+      tokensPerSec, status, totalScore, avgTtftMs,
+      ...(assistedFlag === undefined ? {} : { assistedFlag }), ...(profileName ? { profileName } : {}),
+      ...(behaviorSamples ? { behaviorSamples } : {}),
+      ...(responseModelChanged === undefined ? {} : { responseModelChanged }),
+      ...(fingerprintChanged === undefined ? {} : { fingerprintChanged }),
+      ...(driftRate === undefined ? {} : { driftRate }),
       summary: summaries[status] + (mode === 'session_blind' ?
         (assistedFlag ? '检测到外部辅助，成绩仅供参考。' : '') + '会话盲测不测裸 TTFT 或生成速度。' : ''),
-      probeDetails,
     });
     appendFileSync(path, JSON.stringify(result) + '\n', { mode: 0o600, flush: true });
     return result;

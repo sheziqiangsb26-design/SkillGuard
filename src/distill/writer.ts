@@ -5,6 +5,8 @@ import { z } from 'zod';
 import { getPaths } from '../core/paths.ts';
 import { atomicWrite, checkedPath, ensureDir, locked, readOptional, within } from '../core/storage.ts';
 import type { DistillRuleCard } from '../core/types.ts';
+import { analyzeSkills, distillSelection } from './extractor.ts';
+import { scanRuleText, type ScanOptions } from '../scanner/index.ts';
 import { estimateTokens } from '../scanner/bloat.ts';
 
 const begin = '<!-- skillguard:rules:begin -->';
@@ -123,12 +125,28 @@ export function applyDistill(cards: DistillRuleCard[], targetPath: string) {
     const original = readOptional(target);
     const next = Buffer.from(prepare(cards, target, original).output);
     const { backupPath, mode } = backup(target, original, next);
+    const current = readOptional(target);
+    if (original ? !current?.equals(original) : current !== undefined) {
+      throw new Error('目标文件在写入前发生变化，已保留当前内容。');
+    }
     if (!original?.equals(next)) atomicWrite(target, next, mode);
     return { ok: true as const, backupPath, targetPath: target };
   });
 }
 
-export function rollbackDistill(backupPath: string) {
+function managedTarget(cwd: string, path?: string) {
+  const root = checkedPath(cwd);
+  const allowed = checkedPath(join(root, 'AGENTS.md'));
+  const target = checkedPath(path ?? allowed);
+  if (!within(allowed, target) || !within(target, allowed)) {
+    throw new DistillRefusal('MCP 仅能修改当前工作目录的 AGENTS.md。');
+  }
+  return target;
+}
+
+export class DistillRefusal extends Error {}
+
+export function rollbackDistill(backupPath: string, scope?: { cwd: string }) {
   const path = checkedPath(backupPath);
   const folder = dirname(path);
   if (dirname(folder) !== checkedPath(getPaths().backups) || basename(path) !== payloadName ||
@@ -136,7 +154,7 @@ export function rollbackDistill(backupPath: string) {
   const bytes = readOptional(path);
   const meta = metadata.parse(JSON.parse(readOptional(join(folder, 'distill-meta.json'))?.toString('utf8') ?? 'null'));
   if (!bytes || digest(bytes) !== meta.originalHash) throw new Error('规则备份内容不完整。');
-  const target = targetFile(meta.target);
+  const target = targetFile(scope ? managedTarget(scope.cwd, meta.target) : meta.target);
   return locked(target, () => {
     const current = readOptional(target);
     const original = meta.existed ? bytes : undefined;
@@ -145,8 +163,26 @@ export function rollbackDistill(backupPath: string) {
       throw new Error('目标文件在写入后发生变化，已保留当前内容。');
     }
     backup(target, current, original);
+    const latest = readOptional(target);
+    if (current ? !latest?.equals(current) : latest !== undefined) {
+      throw new Error('目标文件在回滚期间发生变化，已保留当前内容。');
+    }
     if (original) atomicWrite(target, original, meta.mode);
     else if (current) unlinkSync(target);
     return { ok: true as const };
   });
+}
+
+export function applyManagedDistillFromSkills(skillDirs: string[], targetPath?: string,
+  options: ScanOptions & { mcpMode?: boolean } = {}) {
+  const cwd = options.cwd ?? process.cwd();
+  const target = options.mcpMode ? managedTarget(cwd, targetPath) : checkedPath(targetPath ?? join(cwd, 'AGENTS.md'));
+  const result = analyzeSkills(skillDirs, options);
+  const selection = distillSelection(result);
+  if (options.mcpMode && (result.unsafe || result.cards.some(card => card.bucket === 'conflict') ||
+    scanRuleText(result.managedText).some(hit => hit.category !== 'R7_BLOAT'))) {
+    throw new DistillRefusal('源技能存在冲突或红线，或合成规则未通过二次安检。请在本地看板或 CLI 复核。');
+  }
+  if (!selection.length) throw new DistillRefusal('没有可保留的规则。');
+  return applyDistill(selection, target);
 }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, RotateCcw } from 'lucide-react';
 import {
   EmptyStateRow,
@@ -10,6 +10,7 @@ import {
 } from '../components/Primitives';
 import type {
   DistillApplyResponse,
+  DistillAnalysis,
   DistillPreviewResponse,
   DistillRuleCard,
   ScanReport,
@@ -32,55 +33,65 @@ export function DistillView({
 }: {
   reports: ScanReport[];
   initialSkillPath: string | null;
-  onAnalyze: (skillDir: string) => Promise<DistillRuleCard[]>;
+  onAnalyze: (skillDirs: string[]) => Promise<DistillAnalysis>;
   onPreview: (cards: DistillRuleCard[], targetPath: string) => Promise<DistillPreviewResponse>;
   onApply: (cards: DistillRuleCard[], targetPath: string) => Promise<DistillApplyResponse>;
   onRollback: (backupPath: string) => Promise<void>;
 }) {
-  const defaultPath = useMemo(() => {
-    if (initialSkillPath) return initialSkillPath;
-    const cautionFirst = reports.find((r) => r.rating === 'caution');
-    return cautionFirst?.sourcePath ?? reports[0]?.sourcePath ?? '';
-  }, [initialSkillPath, reports]);
-
-  const [selectedSkillDir, setSelectedSkillDir] = useState(defaultPath);
-  const [cards, setCards] = useState<DistillRuleCard[]>([]);
+  const [initialPath] = useState(initialSkillPath ?? reports[0]?.sourcePath);
+  const [selectedDirs, setSelectedDirs] = useState(initialPath ? [initialPath] : []);
+  const [analysis, setAnalysis] = useState<DistillAnalysis | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [analyzing, setAnalyzing] = useState(false);
+  const requestId = useRef(0);
+  const [error, setError] = useState('');
 
   const [targetMode, setTargetMode] = useState<TargetMode>('agents_md');
-  const [previewData, setPreviewData] = useState<DistillPreviewResponse | null>(null);
+  const [previewData, setPreviewData] = useState<(DistillPreviewResponse & { cards: DistillRuleCard[] }) | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [applying, setApplying] = useState(false);
   const [lastBackupPath, setLastBackupPath] = useState<string | null>(null);
   const [rollingBack, setRollingBack] = useState(false);
 
-  const runAnalyze = useCallback(
-    async (dir: string) => {
-      if (!dir) return;
-      setAnalyzing(true);
-      try {
-        const list = await onAnalyze(dir);
-        setCards(list);
-        // 默认仅勾选「保留」分组
-        setSelectedIds(new Set(list.filter((c) => c.bucket === 'keep').map((c) => c.id)));
-        setExpandedId(null);
-      } finally {
-        setAnalyzing(false);
-      }
-    },
-    [onAnalyze],
-  );
+  const runAnalyze = useCallback(async (dirs: string[]) => {
+    if (!dirs.length) return;
+    const current = ++requestId.current;
+    setAnalyzing(true);
+    setError('');
+    setAnalysis(null);
+    try {
+      const next = await onAnalyze(dirs);
+      if (current !== requestId.current) return;
+      setAnalysis(next);
+      setSelectedIds(new Set(next.cards.filter(card => card.bucket === 'keep').map(card => card.id)));
+      setExpandedId(null);
+    } catch (error) {
+      if (current === requestId.current) setError(error instanceof Error ? error.message : '无法分析所选技能。');
+    } finally {
+      if (current === requestId.current) setAnalyzing(false);
+    }
+  }, [onAnalyze]);
 
   useEffect(() => {
-    if (defaultPath) {
-      setSelectedSkillDir(defaultPath);
-      void runAnalyze(defaultPath);
-    }
-  }, [defaultPath, runAnalyze]);
+    if (initialPath) void runAnalyze([initialPath]);
+    return () => { requestId.current++; };
+  }, [initialPath, runAnalyze]);
+
+  const busy = analyzing || previewing || applying || rollingBack;
+  const sources = reports.map(report => ({ dir: report.sourcePath, name: report.skillName }));
+  if (initialPath && !sources.some(item => item.dir === initialPath)) {
+    sources.push({ dir: initialPath, name: initialPath.split(/[\\/]/).at(-1) ?? initialPath });
+  }
+
+  function toggleSource(dir: string, checked: boolean) {
+    setAnalysis(null);
+    setError('');
+    setSelectedDirs(prev => checked ? [...prev, dir] : prev.filter(item => item !== dir));
+  }
 
   const toggleCard = (id: string, next: boolean) => {
+    if (busy) return;
     setSelectedIds((prev) => {
       const copy = new Set(prev);
       if (next) copy.add(id);
@@ -89,28 +100,28 @@ export function DistillView({
     });
   };
 
-  const keepCards = useMemo(() => cards.filter((c) => c.bucket === 'keep'), [cards]);
-  const bloatCards = useMemo(() => cards.filter((c) => c.bucket === 'bloat_degrade'), [cards]);
-  const conflictCards = useMemo(() => cards.filter((c) => c.bucket === 'conflict'), [cards]);
-
-  const chosenCards = useMemo(
-    () => cards.filter((c) => selectedIds.has(c.id)),
-    [cards, selectedIds],
-  );
-
-  const selectedTokens = useMemo(
-    () => chosenCards.reduce((sum, c) => sum + c.estimatedTokens, 0),
-    [chosenCards],
-  );
+  const cards = analysis?.cards ?? [];
+  const keepCards = cards.filter(card => card.bucket === 'keep');
+  const bloatCards = cards.filter(card => card.bucket === 'bloat_degrade');
+  const conflictCards = cards.filter(card => card.bucket === 'conflict');
+  const chosenCards = keepCards.filter(card => selectedIds.has(card.id));
+  const selectedTokens = chosenCards.length === keepCards.length ? analysis?.estimatedTokens ?? 0 :
+    chosenCards.reduce((sum, card) => sum + card.estimatedTokens, 0);
 
   const targetPath = TARGET_PATHS[targetMode];
 
   const handleOpenPreview = async () => {
-    if (chosenCards.length === 0 || previewing) return;
+    if (!analysis || chosenCards.length === 0 || busy) return;
+    const selectedLines = new Set(chosenCards.map(card => `- ${card.content}`));
+    const content = analysis.managedText.split('\n').filter(line => !line.startsWith('- ') || selectedLines.has(line)).join('\n');
+    const selection = [{ ...chosenCards[0], content, estimatedTokens: selectedTokens }];
     setPreviewing(true);
+    setError('');
     try {
-      const res = await onPreview(chosenCards, targetPath);
-      setPreviewData(res);
+      const res = await onPreview(selection, targetPath);
+      setPreviewData({ ...res, cards: selection });
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '无法生成预览。');
     } finally {
       setPreviewing(false);
     }
@@ -119,21 +130,27 @@ export function DistillView({
   const handleConfirmApply = async () => {
     if (!previewData || applying) return;
     setApplying(true);
+    setError('');
     try {
-      const res = await onApply(chosenCards, targetPath);
+      const res = await onApply(previewData.cards, previewData.targetPath);
       setLastBackupPath(res.backupPath);
       setPreviewData(null);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '无法写入规则。');
     } finally {
       setApplying(false);
     }
   };
 
   const handleRollback = async () => {
-    if (!lastBackupPath || rollingBack) return;
+    if (!lastBackupPath || busy) return;
     setRollingBack(true);
+    setError('');
     try {
       await onRollback(lastBackupPath);
       setLastBackupPath(null);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '无法回滚规则。');
     } finally {
       setRollingBack(false);
     }
@@ -151,21 +168,21 @@ export function DistillView({
             const expanded = expandedId === card.id;
             return (
               <div key={card.id} className="macos-row">
-                <div className="h-[50px] px-3.5 md:px-4 flex items-center justify-between gap-2.5">
+                <div className="h-[50px] px-4 flex items-center justify-between gap-2.5">
                   <div className="flex items-center gap-3 min-w-0 flex-1">
-                    <div onClick={(e) => e.stopPropagation()} className="shrink-0">
+                    {card.bucket === 'keep' ? <div className="shrink-0">
                       <MacSwitch
                         checked={checked}
                         onChange={(next) => toggleCard(card.id, next)}
                       />
-                    </div>
+                    </div> : null}
                     <button
                       type="button"
                       onClick={() => setExpandedId(expanded ? null : card.id)}
                       className="flex items-center gap-1.5 min-w-0 flex-1 text-left"
                     >
                       <span className="text-[13.5px] font-medium text-[#1D1D1F] truncate">
-                        {card.title}
+                        {card.title} · {card.sourceSkill}
                       </span>
                     </button>
                   </div>
@@ -191,6 +208,11 @@ export function DistillView({
                     <div className="rounded-[8px] bg-[#F5F5F7] px-3 py-2 text-[12.5px] text-[#1D1D1F] leading-relaxed">
                       {card.content}
                     </div>
+                    {card.bucket !== 'keep' ? (
+                      <span className="inline-block rounded-[6px] bg-[#FFF3E0] px-2 py-0.5 text-[11.5px] text-[#B25E00]">
+                        {card.reason}
+                      </span>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
@@ -202,48 +224,89 @@ export function DistillView({
   );
 
   return (
-    <div className="pb-20">
+    <div className="flex-1 flex flex-col">
       <PageHeader title="规则瘦身" />
 
-      {/* Skill 下拉选择行 + 分析按钮 */}
-      <div className="macos-group p-2 mb-4 flex items-center gap-2">
-        <select
-          value={selectedSkillDir}
-          onChange={(e) => setSelectedSkillDir(e.target.value)}
-          aria-label="选择技能"
-          className="macos-input flex-1 min-w-0 bg-white"
-        >
-          {reports.length === 0 ? <option value="">暂无技能</option> : null}
-          {reports.map((r) => (
-            <option key={r.id} value={r.sourcePath}>
-              {r.skillName} ({r.estimatedTokens} tok)
-            </option>
-          ))}
-          {selectedSkillDir && !reports.some((r) => r.sourcePath === selectedSkillDir) ? (
-            <option value={selectedSkillDir}>{selectedSkillDir}</option>
-          ) : null}
-        </select>
+      <div className="macos-group mb-4">
+        <div className="p-2 pl-3 flex items-center gap-2">
+          <details className="group flex-1 min-w-0">
+            <summary className="list-none cursor-pointer h-[28px] flex items-center gap-2 text-[13px] font-medium text-[#1D1D1F] select-none">
+              <ChevronRight className="h-3.5 w-3.5 text-[#86868B] transition-transform duration-150 group-open:rotate-90 shrink-0" />
+              <span className="truncate">选择技能</span>
+              <span className="font-mono tabular-nums text-[11px] px-1.5 py-[1px] rounded-full bg-[#F2F2F7] text-[#6E6E73] shrink-0">
+                {selectedDirs.length}
+              </span>
+            </summary>
+            <div className="mt-2 -ml-3 -mr-2 border-t border-[#E5E5EA] bg-[#FAFAFC]">
+              {sources.length === 0 ? (
+                <EmptyStateRow text="暂无技能" />
+              ) : (
+                <ul className="max-h-48 overflow-y-auto divide-y divide-[#E5E5EA]">
+                  {sources.map(({ dir, name }) => {
+                    const checked = selectedDirs.includes(dir);
+                    const disabled = busy || (selectedDirs.length >= 128 && !checked);
+                    return (
+                      <li key={dir}>
+                        <label
+                          title={dir}
+                          className={`flex items-center justify-between gap-2.5 px-3.5 py-2 text-[12.5px] transition-colors ${
+                            disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer hover:bg-black/[0.03]'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              disabled={disabled}
+                              onChange={(event) => toggleSource(dir, event.target.checked)}
+                              className="h-3.5 w-3.5 rounded accent-[#0071E3] shrink-0"
+                            />
+                            <span className="font-medium text-[#1D1D1F] truncate">{name}</span>
+                          </span>
+                          <span className="font-mono text-[11px] text-[#86868B] truncate max-w-[260px]">
+                            {dir}
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </details>
 
-        <button
-          type="button"
-          disabled={analyzing || !selectedSkillDir}
-          onClick={() => void runAnalyze(selectedSkillDir)}
-          className="macos-btn-primary shrink-0"
-        >
-          {analyzing ? '分析中' : '分析'}
-        </button>
+          <button
+            type="button"
+            disabled={busy || !selectedDirs.length}
+            onClick={() => void runAnalyze(selectedDirs)}
+            className="macos-btn-primary shrink-0 self-start"
+          >
+            {analyzing ? '分析中' : '分析'}
+          </button>
+        </div>
       </div>
 
+      {error && !previewData ? (
+        <p role="alert" className="mb-3 rounded-[8px] bg-[#FFECEB] border border-[#FF3B30]/20 px-3 py-2 text-[12.5px] text-[#C41E14]">
+          {error}
+        </p>
+      ) : null}
+      {analysis?.unsafe ? (
+        <p role="status" className="mb-3 rounded-[8px] bg-[#FFF3E0] border border-[#FF9500]/25 px-3 py-2 text-[12.5px] text-[#B25E00]">
+          所选技能命中安全红线，请检查证据后再写入。
+        </p>
+      ) : null}
+
       {/* 三个简洁分组列表 */}
-      <div className="space-y-4">
+      <div className="space-y-4 flex-1">
         {renderBucket('保留', keepCards)}
         {renderBucket('建议移除', bloatCards)}
         {renderBucket('冲突', conflictCards)}
       </div>
 
-      {/* 底部固定极简操作条 */}
-      <div className="fixed bottom-0 left-0 md:left-[216px] right-0 z-20 bg-[#F5F5F7]/90 backdrop-blur-xl border-t border-black/[0.08]">
-        <div className="mx-auto max-w-[880px] px-3.5 md:px-8 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      {/* 底部粘性极简操作条（严格对齐便携窗口右侧主内容区） */}
+      <div className="sticky bottom-0 z-20 -mx-5 min-[881px]:-mx-6 -mb-5 min-[881px]:-mb-6 mt-4 bg-[#F5F5F7]/92 backdrop-blur-xl border-t border-black/[0.08]">
+        <div className="px-5 min-[881px]:px-6 py-2.5 flex items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <SegmentedControl<TargetMode>
               value={targetMode}
@@ -253,23 +316,23 @@ export function DistillView({
                 { value: 'skill_md', label: 'SKILL.md' },
               ]}
             />
-            <span className="font-mono tabular-nums text-[12px] text-[#6E6E73]">
+            <span className="font-mono tabular-nums text-[12px] text-[#6E6E73] shrink-0">
               {selectedTokens} tok
             </span>
           </div>
 
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex items-center gap-2 shrink-0">
             {lastBackupPath ? (
               <>
                 <span
-                  className="hidden sm:inline font-mono text-[11px] text-[#6E6E73] truncate max-w-[190px]"
+                  className="font-mono text-[11px] text-[#6E6E73] truncate max-w-[140px]"
                   title={lastBackupPath}
                 >
                   {lastBackupPath}
                 </span>
                 <button
                   type="button"
-                  disabled={rollingBack}
+                  disabled={busy}
                   onClick={() => void handleRollback()}
                   className="macos-btn-secondary"
                 >
@@ -281,7 +344,7 @@ export function DistillView({
 
             <button
               type="button"
-              disabled={previewing || chosenCards.length === 0}
+              disabled={busy || chosenCards.length === 0}
               onClick={() => void handleOpenPreview()}
               className="macos-btn-primary"
             >
@@ -295,13 +358,14 @@ export function DistillView({
       <MacModal
         open={Boolean(previewData)}
         title={previewData ? previewData.targetPath : '差异预览'}
-        onClose={() => setPreviewData(null)}
+        onClose={() => { if (!applying) setPreviewData(null); }}
         maxWidthClass="max-w-[640px]"
         footer={
           previewData ? (
             <>
               <button
                 type="button"
+                disabled={applying}
                 onClick={() => setPreviewData(null)}
                 className="macos-btn-secondary"
               >
@@ -321,6 +385,11 @@ export function DistillView({
       >
         {previewData ? (
           <div className="rounded-[8px] border border-[#E5E5EA] overflow-hidden font-mono text-[11.5px] leading-relaxed">
+            {error ? (
+              <p role="alert" className="m-2 rounded-[7px] bg-[#FFECEB] border border-[#FF3B30]/20 px-2.5 py-1.5 text-[12px] text-[#C41E14] font-sans">
+                {error}
+              </p>
+            ) : null}
             {previewData.diff.split('\n').map((line, index) => {
               const isAdd = line.startsWith('+') && !line.startsWith('+++');
               const isDel = line.startsWith('-') && !line.startsWith('---');

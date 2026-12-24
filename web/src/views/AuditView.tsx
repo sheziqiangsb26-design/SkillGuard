@@ -172,7 +172,7 @@ export function AuditView({
                     {al.path}
                   </span>
                 </div>
-                <span className="hidden sm:inline text-[12px] text-[#6E6E73] truncate max-w-[220px]">
+                <span className="text-[12px] text-[#6E6E73] truncate max-w-[210px] shrink-0">
                   {al.reason}
                 </span>
               </div>
@@ -185,7 +185,6 @@ export function AuditView({
         <SegmentedControl<AuditTab>
           value={tab}
           onChange={setTab}
-          fullWidthOnMobile
           options={[
             { value: 'blocked', label: '红线拦截', count: blockedEntries.length },
             { value: 'silent', label: '隐匿异常', count: silentEntries.length },
@@ -211,7 +210,7 @@ export function AuditView({
               return (
                 <div
                   key={entry.seq}
-                  className="macos-row macos-row-indented h-[50px] px-3.5 md:px-4 flex items-center justify-between gap-2.5"
+                  className="macos-row macos-row-indented h-[50px] px-4 flex items-center justify-between gap-2.5"
                 >
                   <div className="flex items-center gap-2.5 min-w-0 flex-1">
                     <StatusDot color={decisionToDot(entry.decision)} size={8} />
@@ -229,7 +228,7 @@ export function AuditView({
 
                   <div className="flex items-center gap-2 shrink-0">
                     {entry.matchedRuleIds[0] ? (
-                      <span className="hidden md:inline font-mono text-[11px] text-[#86868B]">
+                      <span className="font-mono text-[11px] text-[#86868B] shrink-0">
                         {entry.matchedRuleIds[0]}
                       </span>
                     ) : null}

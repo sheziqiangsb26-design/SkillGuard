@@ -9,7 +9,8 @@ import { API_CONTRACT, type ApiEndpoint, type ApiRequest, type ApiResponse } fro
 import { getWhitelist, loadConfig, saveConfig, updateWhitelist } from '../core/config.ts';
 import { within } from '../core/storage.ts';
 import type { QuarantineItem, ScanReport } from '../core/types.ts';
-import { analyzeSkill } from '../distill/extractor.ts';
+import { version } from '../core/version.ts';
+import { analyzeSkill, analyzeSkills } from '../distill/extractor.ts';
 import { applyDistill, previewDistill, rollbackDistill } from '../distill/writer.ts';
 import { approve, fetchToQuarantine, listQuarantineItems, purge } from '../quarantine/manager.ts';
 import { inventoryPaths, scanAllInstalledSkills, type ScanOptions } from '../scanner/index.ts';
@@ -29,6 +30,7 @@ const types = new Map([
 
 export interface ApiOptions {
   port?: number;
+  idleTimeoutMs?: number;
   webDir?: string;
   scan?: ScanOptions;
   canary?: CanaryOptions;
@@ -105,7 +107,8 @@ function makeHandlers(options: ApiOptions): Handlers {
     canaryProfiles: () => loadConfig().canaryProfiles ?? [],
     updateCanaryProfiles: profiles => saveConfig({ ...loadConfig(), canaryProfiles: profiles }).canaryProfiles!,
     canaryRun: input => runCanary({ ...options.canary, ...input }),
-    analyze: input => analyzeSkill(input.skillDir, options.scan),
+    health: () => ({ app: 'skillguard', version, pid: process.pid }),
+    analyze: input => 'skillDir' in input ? analyzeSkill(input.skillDir, options.scan) : analyzeSkills(input.skillDirs, options.scan),
     preview: input => previewDistill(input.cards, input.targetPath),
     apply: input => applyDistill(input.cards, input.targetPath),
     rollback: input => rollbackDistill(input.backupPath),
@@ -244,6 +247,10 @@ function createApiServer(options: ApiOptions) {
 }
 
 export async function startApiServer(options: ApiOptions = {}) {
+  const { idleTimeoutMs } = options;
+  if (idleTimeoutMs !== undefined && (!Number.isInteger(idleTimeoutMs) || idleTimeoutMs < 1 || idleTimeoutMs > 2 ** 31 - 1)) {
+    throw new Error('空闲超时需要是有效的正整数毫秒值。');
+  }
   const server = createApiServer(options);
   await new Promise<void>((ready, reject) => {
     server.once('error', reject);
@@ -252,5 +259,19 @@ export async function startApiServer(options: ApiOptions = {}) {
       ready();
     });
   });
+  if (idleTimeoutMs !== undefined) {
+    let active = 0;
+    let idle: NodeJS.Timeout | undefined;
+    const schedule = () => { idle = setTimeout(() => server.close(), idleTimeoutMs); };
+    server.prependListener('request', (_request, response) => {
+      clearTimeout(idle);
+      active++;
+      response.once('close', () => {
+        if (--active === 0 && server.listening) schedule();
+      });
+    });
+    server.once('close', () => clearTimeout(idle));
+    schedule();
+  }
   return server;
 }

@@ -117,11 +117,10 @@ export function OverviewView({
         ]}
       />
 
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 mb-3">
+      <div className="flex items-center justify-between gap-2.5 mb-3">
         <SegmentedControl<FilterKey>
           value={filter}
           onChange={setFilter}
-          fullWidthOnMobile
           options={[
             { value: 'all', label: '全部', count: reports.length },
             { value: 'excellent', label: '推荐', count: counts.excellent },
@@ -131,7 +130,7 @@ export function OverviewView({
           ]}
         />
 
-        <div className="relative w-full sm:w-[200px]">
+        <div className="relative w-[176px] min-[881px]:w-[200px] shrink-0">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-[#86868B]" />
           <input
             type="search"
@@ -156,15 +155,15 @@ export function OverviewView({
                 key={item.id}
                 type="button"
                 onClick={() => setSelectedReport(item)}
-                className="macos-row macos-row-indented w-full h-[50px] px-3.5 md:px-4 flex items-center justify-between gap-2.5 text-left hover:bg-black/[0.025] active:bg-black/[0.04] transition-colors"
+                className="macos-row macos-row-indented w-full h-[50px] px-4 flex items-center justify-between gap-2.5 text-left hover:bg-black/[0.025] active:bg-black/[0.04] transition-colors"
               >
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
                   <StatusDot color={ratingToDot(item.rating)} size={8} />
-                  <span className="text-[13.5px] font-medium text-[#1D1D1F] truncate max-w-[128px] sm:max-w-[200px] shrink-0">
+                  <span className="text-[13.5px] font-medium text-[#1D1D1F] truncate max-w-[190px] shrink-0">
                     {item.skillName}
                   </span>
                   <PillTag>{host}</PillTag>
-                  <span className="hidden sm:inline text-[12.5px] text-[#6E6E73] truncate min-w-0 flex-1">
+                  <span className="text-[12.5px] text-[#6E6E73] truncate min-w-0 flex-1">
                     {summary}
                   </span>
                 </div>

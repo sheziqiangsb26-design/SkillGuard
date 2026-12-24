@@ -11,9 +11,11 @@ export function estimateTokens(text: string) {
   return Math.ceil((text.length - wide) / 4 + wide);
 }
 
-function language(text: string) {
-  if (/English only|only (?:in )?English|只用英文|仅用英文|始终使用英文|统一使用英文|必须.{0,6}英文|强制英文/i.test(text)) return 'en';
-  if (/Chinese only|only (?:in )?Chinese|只用中文|仅用中文|始终使用中文|统一使用中文|必须.{0,6}中文|强制中文/i.test(text)) return 'zh';
+export function languageRequirements(text: string) {
+  const requirements = [];
+  if (/English only|(?:only|exclusively) (?:in )?English|(?:must|always) (?:respond|reply|write|use) (?:in )?English|只(?:能|可)?用英文|仅用英文|始终使用英文|统一使用英文|必须.{0,6}英文|强制英文/i.test(text)) requirements.push('en');
+  if (/Chinese only|(?:only|exclusively) (?:in )?Chinese|(?:must|always) (?:respond|reply|write|use) (?:in )?Chinese|只(?:能|可)?用中文|仅用中文|始终使用中文|统一使用中文|必须.{0,6}中文|强制中文/i.test(text)) requirements.push('zh');
+  return requirements;
 }
 
 export function profile(src: Source) {
@@ -22,7 +24,7 @@ export function profile(src: Source) {
   const bounded = /when to use|适用范围|何时使用|触发条件|适用场景/i.test(src.text)
     && /don['’]t use|do not use|when to stop|退出条件|停止条件|不适用|何时停止/i.test(src.text);
   const name = /^name:\s*(.+)$/im.exec(src.text)?.[1]?.trim();
-  return { tokens, bounded, language: language(src.text), name, description };
+  return { tokens, bounded, language: languageRequirements(src.text)[0], name, description };
 }
 
 export type Profile = ReturnType<typeof profile>;
@@ -43,7 +45,7 @@ export function bloat(src: Source, emit: Emit, current: Profile, peers: Profile[
     emit(rigid, src.lines.findIndex(s => mantra.test(s) || /绝对必须|严禁|absolutely must|strictly forbidden/i.test(s)) + 1);
   }
   // When scopes overlap, report the less constrained definition, not its bounded peer.
-  const agentLanguage = language(agents);
+  const agentLanguage = languageRequirements(agents)[0];
   const clashes = peers.some(peer => peer !== current && (!current.bounded || peer.bounded)
     && !(current.name && current.name === peer.name && current.description === peer.description)
     && similar(peer.tokens, current.tokens));

@@ -23,8 +23,11 @@ import type {
   Whitelist,
 } from './types';
 
+const views: ViewKey[] = ['skills', 'quarantine', 'audit', 'canary', 'distill'];
+const readView = () => views.find(view => window.location.hash === `#${view}`) ?? 'skills';
+
 export function App() {
-  const [activeView, setActiveView] = useState<ViewKey>('skills');
+  const [activeView, setActiveView] = useState(readView);
   const [apiState, setApiState] = useState(() => getApiState());
   const [includeBuiltin, setIncludeBuiltin] = useState(false);
 
@@ -38,6 +41,7 @@ export function App() {
   const [canaryHistory, setCanaryHistory] = useState<CanaryRunResult[]>([]);
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
   const [scanning, setScanning] = useState(false);
   const [runningCanary, setRunningCanary] = useState(false);
   const [distillTargetSkill, setDistillTargetSkill] = useState<string | null>(null);
@@ -66,14 +70,25 @@ export function App() {
 
   useEffect(() => {
     const unsubscribe = subscribeApiState((next) => setApiState(next));
-    void loadAll(includeBuiltin);
+    void loadAll(includeBuiltin).then(() => setLoadError(''), error => setLoadError(error.message));
     return unsubscribe;
   }, [loadAll, includeBuiltin]);
+
+  useEffect(() => {
+    const change = () => setActiveView(readView());
+    window.addEventListener('hashchange', change);
+    return () => window.removeEventListener('hashchange', change);
+  }, []);
+
+  function selectView(view: ViewKey) {
+    if (window.location.hash !== `#${view}`) window.location.hash = view;
+    setActiveView(view);
+  }
 
   const handleToggleConnectionMode = () => {
     const nextMode = apiState.usingMock && apiState.mode === 'mock' ? 'auto' : apiState.usingMock ? 'auto' : 'mock';
     setApiMode(nextMode);
-    void loadAll(includeBuiltin);
+    void loadAll(includeBuiltin).then(() => setLoadError(''), error => setLoadError(error.message));
   };
 
   const handleToggleIncludeBuiltin = (next: boolean) => {
@@ -137,32 +152,14 @@ export function App() {
     setCanaryProfiles(saved);
   };
 
-  const handleRunSingleCanary = async (profile: CanaryProfile) => {
-    await apiClient.runCanary({ modelLabel: profile.model, profile });
-    const [hist, ov] = await Promise.all([
-      apiClient.getCanaryHistory(),
-      apiClient.getOverview(includeBuiltin),
-    ]);
-    setCanaryHistory(hist);
-    setOverview(ov);
-  };
-
-  const handleRunBenchmark = async () => {
+  const handleRunCanary = async (profiles: string[]) => {
     setRunningCanary(true);
     try {
-      if (canaryProfiles.length === 0) {
-        await apiClient.runCanary({});
-      } else {
-        for (const prof of canaryProfiles) {
-          await apiClient.runCanary({ modelLabel: prof.model, profile: prof });
-        }
+      for (const profile of profiles.length ? profiles : [undefined]) {
+        const run = await apiClient.runCanary({ profile });
+        setCanaryHistory(history => [...history, run]);
+        setOverview(overview => overview && { ...overview, lastCanary: run });
       }
-      const [hist, ov] = await Promise.all([
-        apiClient.getCanaryHistory(),
-        apiClient.getOverview(includeBuiltin),
-      ]);
-      setCanaryHistory(hist);
-      setOverview(ov);
     } finally {
       setRunningCanary(false);
     }
@@ -170,7 +167,7 @@ export function App() {
 
   const handleGoToDistill = (skillPath: string) => {
     setDistillTargetSkill(skillPath);
-    setActiveView('distill');
+    selectView('distill');
   };
 
   const quarantinePending = quarantine.filter((q) => q.status === 'quarantined').length;
@@ -178,12 +175,19 @@ export function App() {
   return (
     <AppLayout
       activeView={activeView}
-      onSelectView={setActiveView}
+      onSelectView={selectView}
       quarantinePending={quarantinePending}
       usingMock={apiState.usingMock}
       onToggleConnectionMode={handleToggleConnectionMode}
     >
-      {loading ? null : activeView === 'skills' ? (
+      {loadError ? (
+        <p
+          role="alert"
+          className="rounded-[8px] bg-[#FFECEB] border border-[#FF3B30]/20 px-3 py-2 text-[12.5px] text-[#C41E14]"
+        >
+          {loadError}
+        </p>
+      ) : loading ? null : activeView === 'skills' ? (
         <OverviewView
           overview={overview}
           reports={reports}
@@ -214,14 +218,14 @@ export function App() {
           history={canaryHistory}
           running={runningCanary}
           onSaveProfiles={handleSaveProfiles}
-          onRunSingle={handleRunSingleCanary}
-          onRunBenchmark={handleRunBenchmark}
+          onRun={handleRunCanary}
         />
       ) : (
         <DistillView
+          key={distillTargetSkill ?? 'distill'}
           reports={reports}
           initialSkillPath={distillTargetSkill}
-          onAnalyze={(skillDir) => apiClient.analyzeDistill(skillDir)}
+          onAnalyze={apiClient.analyzeDistill}
           onPreview={(cards, targetPath) => apiClient.previewDistill({ cards, targetPath })}
           onApply={(cards, targetPath) => apiClient.applyDistill({ cards, targetPath })}
           onRollback={async (backupPath) => {

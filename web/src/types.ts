@@ -18,6 +18,8 @@ export interface RuleHit {
   ruleId: string;
   category: RuleCategory;
   owaspRef: string;
+  astRef?: string;
+  atlasRef?: string;
   severity: Severity;
   isRedline: boolean;
   file: string;
@@ -110,6 +112,15 @@ export interface CanaryRunResult {
   totalScore: number;
   avgTtftMs: number;
   tokensPerSec: number;
+  coldTtftMs?: number;
+  durationMs?: number;
+  totalTokens?: number;
+  responseModel?: string;
+  responseModelChanged?: boolean;
+  systemFingerprint?: string;
+  fingerprintChanged?: boolean;
+  behaviorHash?: string;
+  driftRate?: number;
   summary: string;
   probeDetails: CanaryProbeDetail[];
   mode?: CanaryMode;
@@ -125,6 +136,15 @@ export interface DistillRuleCard {
   content: string;
   estimatedTokens: number;
   reason: string;
+}
+
+export interface DistillAnalysis {
+  cards: DistillRuleCard[];
+  managedText: string;
+  sourceTokens: number;
+  estimatedTokens: number;
+  savedPercent: number;
+  unsafe: boolean;
 }
 
 export interface Whitelist {

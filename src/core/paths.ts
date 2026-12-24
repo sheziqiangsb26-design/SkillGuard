@@ -40,7 +40,7 @@ function optionalDirectory<T>(read: () => T): T | undefined {
 
 export const hostLabels = {
   codex: 'Codex', claude: 'Claude Code', antigravity: 'Antigravity',
-  cursor: 'Cursor', openclaw: 'OpenClaw', extra: '第三方目录',
+  cursor: 'Cursor', openclaw: 'OpenClaw', dsh: 'DeepSeek Harness', extra: '第三方目录',
 };
 
 export function pathKey(path: string) {
@@ -116,6 +116,7 @@ export function discoverSkillDirs({
   add('codex', join(home, '.codex/skills/.system'));
   add('claude', join(home, '.claude/skills/.system'));
   add('openclaw', join(home, '.openclaw', 'skills'));
+  add('dsh', join(home, '.dsh', 'skills'));
   for (const dir of extraDirs) if (dir.trim()) add('extra', resolve(cwd, dir));
   return [...roots.values()];
 }

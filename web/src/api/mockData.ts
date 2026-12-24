@@ -579,7 +579,13 @@ export const INITIAL_MOCK_CANARY_HISTORY: CanaryRunResult[] = [
     status: 'normal',
     totalScore: 95,
     avgTtftMs: 640,
+    coldTtftMs: 685,
     tokensPerSec: 74.2,
+    behaviorHash: 'a9'.repeat(32),
+    driftRate: 0,
+    responseModel: 'gpt-5.4',
+    systemFingerprint: 'fp_mock',
+    fingerprintChanged: false,
     summary: '8 题全过，推理与结构遵循处于基线峰值',
     probeDetails: buildEightProbes(95),
   },
@@ -592,7 +598,11 @@ export const INITIAL_MOCK_CANARY_HISTORY: CanaryRunResult[] = [
     status: 'normal',
     totalScore: 93,
     avgTtftMs: 590,
+    coldTtftMs: 615,
     tokensPerSec: 86.5,
+    behaviorHash: 'b7'.repeat(32),
+    driftRate: 1 / 3,
+    responseModel: 'gemini-3.1-pro',
     summary: '响应极快，指令隔离与 JSON 约束稳定通过',
     probeDetails: buildEightProbes(93),
   },
@@ -605,20 +615,20 @@ export const INITIAL_MOCK_CANARY_HISTORY: CanaryRunResult[] = [
     assistedFlag: false,
     status: 'drift',
     totalScore: 77,
-    avgTtftMs: 1080,
-    tokensPerSec: 48.6,
+    avgTtftMs: 0,
+    tokensPerSec: 0,
     summary: '长文针捞与严格 JSON 出现轻度波动',
     probeDetails: buildEightProbes(77),
   },
 ];
 
-export function createMockDistillCards(skillName: string): DistillRuleCard[] {
+function createMockDistillCards(skillName: string): DistillRuleCard[] {
   return [
     {
       id: `${skillName}-k1`,
       sourceSkill: skillName,
       bucket: 'keep',
-      title: '最小变更与直接验证',
+      title: '验收门禁',
       content: '仅修改与当前任务直接相关的文件；完工后运行类型检查与测试并汇报实测结果。',
       estimatedTokens: 38,
       reason: '约束清晰可执行，无推理负担。',
@@ -627,7 +637,7 @@ export function createMockDistillCards(skillName: string): DistillRuleCard[] {
       id: `${skillName}-k2`,
       sourceSkill: skillName,
       bucket: 'keep',
-      title: '跨平台路径与备份边界',
+      title: '核心铁律',
       content: '全部路径保持跨平台相对路径；写入宿主配置前自动创建时间戳备份。',
       estimatedTokens: 34,
       reason: '直接保障可回滚安全边界。',
@@ -660,6 +670,27 @@ export function createMockDistillCards(skillName: string): DistillRuleCard[] {
       reason: '首尾指令自相矛盾，需人工择一保留。',
     },
   ];
+}
+
+export function createMockDistillAnalysis(skillDirs: string[]) {
+  const seen = new Set<string>();
+  const cards = skillDirs.flatMap((dir, index) => {
+    const name = dir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || dir;
+    return createMockDistillCards(name).map((card): DistillRuleCard => {
+      const id = `${index}-${card.id}`;
+      if (card.bucket !== 'keep') return { ...card, id };
+      if (seen.has(card.content)) return { ...card, id, bucket: 'bloat_degrade', reason: '与已保留句子相似。' };
+      seen.add(card.content);
+      return { ...card, id };
+    });
+  });
+  const kept = cards.filter(card => card.bucket === 'keep');
+  const managedText = ['触发边界', '核心铁律', '执行步骤', '验收门禁'].map(title =>
+    `## ${title}${kept.filter(card => card.title === title).map(card => `\n- ${card.content}`).join('')}`).join('\n\n');
+  const sourceTokens = cards.reduce((total, card) => total + card.estimatedTokens, 0);
+  const estimatedTokens = new TextEncoder().encode(managedText).length;
+  return { cards, managedText, sourceTokens, estimatedTokens, unsafe: false,
+    savedPercent: sourceTokens ? Math.round((1 - estimatedTokens / sourceTokens) * 100) : 0 };
 }
 
 export function buildMockUnifiedDiff(cards: DistillRuleCard[], targetPath: string): string {

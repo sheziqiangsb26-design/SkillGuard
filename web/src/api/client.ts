@@ -3,6 +3,7 @@ import type {
   AuditResponse,
   CanaryProfile,
   CanaryRunResult,
+  DistillAnalysis,
   DistillApplyResponse,
   DistillPreviewResponse,
   DistillRuleCard,
@@ -25,7 +26,7 @@ import {
   INITIAL_MOCK_WHITELIST,
   buildEightProbes,
   buildMockUnifiedDiff,
-  createMockDistillCards,
+  createMockDistillAnalysis,
   makeMockScanItem,
 } from './mockData';
 
@@ -104,9 +105,7 @@ export function getApiState() {
 
 export function setApiMode(mode: ApiMode) {
   currentMode = mode;
-  if (mode === 'mock') {
-    lastUsedMock = true;
-  }
+  lastUsedMock = mode === 'mock';
   try {
     window.localStorage.setItem(STORAGE_KEY, mode);
   } catch {
@@ -134,49 +133,33 @@ async function requestJson<T>(
   init: RequestInit | undefined,
   mockFallback: () => T | Promise<T>,
 ): Promise<T> {
-  if (currentMode === 'mock') {
-    setUsingMock(true);
+  const fallback = () => { setUsingMock(true); return mockFallback(); };
+  if (currentMode === 'mock' || (init?.method === 'POST' && lastUsedMock)) {
     await new Promise((r) => setTimeout(r, 90));
-    return mockFallback();
+    return fallback();
   }
-
+  const canFallback = init?.method !== 'POST';
+  let response: Response;
   try {
-    const res = await fetch(path, {
+    response = await fetch(path, {
       ...init,
       headers: {
         ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
         ...(init?.headers ?? {}),
       },
     });
-    if (!res.ok) {
-      if (res.status === 404 || res.status >= 500 || res.status === 502 || res.status === 504) {
-        setUsingMock(true);
-        return mockFallback();
-      }
-      const errBody = await res.json().catch(() => null);
-      const msg =
-        errBody && typeof errBody === 'object' && 'error' in errBody && typeof errBody.error === 'string'
-          ? errBody.error
-          : `HTTP ${res.status}`;
-      throw new Error(msg);
-    }
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('application/json')) {
-      setUsingMock(true);
-      return mockFallback();
-    }
-    setUsingMock(false);
-    return (await res.json()) as T;
-  } catch (err) {
-    // 网络断连或本地后端未启动时平滑无痛降级至有状态 Mock
-    if (err instanceof TypeError || (err instanceof Error && /fetch|network|failed/i.test(err.message))) {
-      setUsingMock(true);
-      return mockFallback();
-    }
-    // 其它未知连接异常在 auto 模式下同样保障无痛降级
-    setUsingMock(true);
-    return mockFallback();
+  } catch {
+    if (canFallback) return fallback();
+    throw new Error('无法连接本机 SkillGuard 服务。');
   }
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    if (canFallback) return fallback();
+    throw new Error(`本机服务返回了意外的响应（HTTP ${response.status}）。`);
+  }
+  setUsingMock(false);
+  const data = await response.json();
+  if (!response.ok) throw new Error(typeof data?.error === 'string' ? data.error : `HTTP ${response.status}`);
+  return data as T;
 }
 
 function filterMockReports(includeBuiltin: boolean): ScanReport[] {
@@ -217,6 +200,7 @@ export function inferHostLabel(report: ScanReport): string {
   if (p.includes('.claude')) return 'Claude';
   if (p.includes('.codex')) return 'Codex';
   if (p.includes('.cursor')) return 'Cursor';
+  if (p.includes('.dsh')) return 'DeepSeek Harness';
   if (p.includes('orca')) return 'Orca';
   if (p.includes('.agents')) return 'Agents';
   return '本地';
@@ -353,90 +337,40 @@ export const apiClient = {
     return requestJson(API_PATHS.canaryProfiles, undefined, () => structuredClone(mockState.canaryProfiles));
   },
 
-  async saveCanaryProfiles(profiles: CanaryProfile[]): Promise<CanaryProfile[]> {
-    const fallback = () => {
+  saveCanaryProfiles(profiles: CanaryProfile[]): Promise<CanaryProfile[]> {
+    return requestJson(API_PATHS.canaryProfiles, { method: 'POST', body: JSON.stringify(profiles) }, () => {
       mockState.canaryProfiles = structuredClone(profiles);
       return structuredClone(mockState.canaryProfiles);
-    };
-
-    if (currentMode === 'mock') {
-      setUsingMock(true);
-      await new Promise((r) => setTimeout(r, 80));
-      return fallback();
-    }
-
-    try {
-      let res = await fetch(API_PATHS.canaryProfiles, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(profiles),
-      });
-      // 兼容后端可能接收 { profiles } 包装对象的 schema
-      if (res.status === 400) {
-        res = await fetch(API_PATHS.canaryProfiles, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ profiles }),
-        });
-      }
-      if (!res.ok) {
-        setUsingMock(true);
-        return fallback();
-      }
-      setUsingMock(false);
-      const data: unknown = await res.json();
-      if (Array.isArray(data)) return data as CanaryProfile[];
-      if (data && typeof data === 'object' && 'profiles' in data && Array.isArray((data as { profiles: unknown }).profiles)) {
-        return (data as { profiles: CanaryProfile[] }).profiles;
-      }
-      return fallback();
-    } catch {
-      setUsingMock(true);
-      return fallback();
-    }
+    });
   },
 
-  runCanary(options?: { modelLabel?: string; profile?: CanaryProfile }): Promise<CanaryRunResult> {
-    const payload: { modelLabel?: string; profile?: CanaryProfile } = {};
-    if (options?.modelLabel) payload.modelLabel = options.modelLabel;
-    if (options?.profile) payload.profile = options.profile;
-
+  runCanary(options: { modelLabel?: string; profile?: string } = {}): Promise<CanaryRunResult> {
     return requestJson(
       API_PATHS.canaryRun,
-      { method: 'POST', body: JSON.stringify(payload) },
+      { method: 'POST', body: JSON.stringify(options) },
       () => {
         const now = new Date();
-        const pad = (n: number) => String(n).padStart(2, '0');
-        const profile = options?.profile;
-        const label = profile ? profile.model : options?.modelLabel || 'session-current';
-        const runId = `canary-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}-${Math.floor(Math.random() * 90 + 10)}`;
-
-        const score = profile
-          ? profile.provider === 'gemini'
-            ? 94
-            : 96
-          : 82;
-        const status: CanaryRunResult['status'] =
-          score >= 85 ? 'normal' : score >= 70 ? 'drift' : 'suspected_downgrade';
-
+        const profile = mockState.canaryProfiles.find(row => row.name === options.profile);
+        const label = profile?.model ?? options.modelLabel ?? 'mock-model';
+        const gemini = profile?.provider === 'gemini';
+        const totalScore = gemini ? 88 : 100;
         const result: CanaryRunResult = {
-          runId,
+          runId: crypto.randomUUID(),
           timestamp: now.toISOString(),
           modelLabel: label,
-          profileName: profile?.name ?? (options?.modelLabel || '当前会话'),
-          mode: profile ? 'api' : 'session_blind',
-          assistedFlag: false,
-          status,
-          totalScore: score,
-          avgTtftMs: profile ? (profile.provider === 'gemini' ? 575 : 635) : 960,
-          tokensPerSec: profile ? (profile.provider === 'gemini' ? 88.4 : 75.6) : 52.3,
-          summary:
-            status === 'normal'
-              ? '8 题探测通过，推理与格式约束稳定'
-              : status === 'drift'
-                ? '长文召回与结构约束出现轻度波动'
-                : '多项核心逻辑失分，疑似模型降级',
-          probeDetails: buildEightProbes(score),
+          profileName: profile?.name,
+          mode: 'api',
+          status: gemini ? 'drift' : 'normal',
+          totalScore,
+          avgTtftMs: gemini ? 575 : 635,
+          coldTtftMs: gemini ? 610 : 685,
+          tokensPerSec: gemini ? 88.4 : 75.6,
+          responseModel: label,
+          behaviorHash: (gemini ? 'b7' : 'a9').repeat(32),
+          driftRate: gemini ? 1 / 3 : 0,
+          ...(gemini ? {} : { systemFingerprint: 'fp_mock', fingerprintChanged: false }),
+          summary: '模型探针演示结果',
+          probeDetails: buildEightProbes(totalScore),
         };
         mockState.canaryHistory.unshift(result);
         return result;
@@ -444,14 +378,11 @@ export const apiClient = {
     );
   },
 
-  analyzeDistill(skillDir: string): Promise<DistillRuleCard[]> {
+  analyzeDistill(skillDirs: string[]): Promise<DistillAnalysis> {
     return requestJson(
       API_PATHS.analyze,
-      { method: 'POST', body: JSON.stringify({ skillDir }) },
-      () => {
-        const name = skillDir.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || skillDir;
-        return createMockDistillCards(name);
-      },
+      { method: 'POST', body: JSON.stringify({ skillDirs }) },
+      () => createMockDistillAnalysis(skillDirs),
     );
   },
 

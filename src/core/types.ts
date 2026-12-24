@@ -8,6 +8,8 @@ export type RuleCategory =
 export interface RuleHit {
   ruleId: string;           // 如 "SG-MAL-01"
   category: RuleCategory;
+  atlasRef?: string;
+  astRef?: string;
   owaspRef: string;         // 如 "ASI05"
   severity: Severity;
   isRedline: boolean;       // true 时一票否决直接判 danger
@@ -71,6 +73,17 @@ export interface CanaryRunResult {
   totalScore: number;       // 0-100
   avgTtftMs: number;
   tokensPerSec: number;
+  coldTtftMs?: number;
+  durationMs?: number;
+  totalTokens?: number;
+  responseModel?: string;
+  responseModelChanged?: boolean;
+  systemFingerprint?: string;
+  fingerprintChanged?: boolean;
+  behaviorHash?: string;
+  behaviorSamples?: string[];
+  driftRate?: number;
+  baselineKey?: string;
   summary: string;          // 1 句直白结论
   probeDetails: Array<{
     probeId: string;
@@ -93,7 +106,7 @@ export interface DistillRuleCard {
 }
 
 export interface SkillDirectory {
-  agent: 'claude' | 'codex' | 'antigravity' | 'cursor' | 'openclaw' | 'extra';
+  agent: 'claude' | 'codex' | 'antigravity' | 'cursor' | 'openclaw' | 'dsh' | 'extra';
   path: string;
   builtin: boolean;
   readOnly: boolean;

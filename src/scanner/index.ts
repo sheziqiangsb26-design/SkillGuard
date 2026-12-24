@@ -68,7 +68,7 @@ function children(root: string) {
 // keep the full byte digest and reject links even when their contents are not audited.
 type Inventory = Map<string, { hits: RuleHit[]; facts: FlowFacts }>;
 function inspect(skill: Skill, peers: Profile[], config: ReturnType<typeof settings>,
-  inventory?: Inventory, paths?: string[]) {
+  inventory?: Inventory, paths?: string[], strictAudit = false) {
   const { dir, manifest, scope } = skill;
   const hash = createHash('sha256');
   const hits: RuleHit[] = [];
@@ -122,6 +122,9 @@ function inspect(skill: Skill, peers: Profile[], config: ReturnType<typeof setti
       }
       const main = file === 'SKILL.md' || (process.platform === 'win32' && file.toUpperCase() === 'SKILL.MD');
       if (main) manifestChecked = true;
+      if (strictAudit && audit && auditable.test(name) && stat.size > maxAuditBytes) {
+        throw new Error('待蒸馏技能中存在超过 512 KiB 的可审计文件。');
+      }
       if (inventory && (stat.size > maxAuditBytes || !auditable.test(name))) {
         hash.update(JSON.stringify([file, stat.size, 'metadata']));
         continue;
@@ -178,10 +181,11 @@ function assemble(skill: Skill, parts: Inspection[]): ScanReport {
   };
 }
 
-export function scanSkillDir(skillDir: string, options: ScanOptions = {}): ScanReport {
+export function scanSkillDir(skillDir: string, options: ScanOptions = {}, expectedManifest?: Buffer): ScanReport {
   const dir = realpathSync.native(skillDir);
   const skill = manifestAt(dir);
   if (!skill) throw new Error('Missing regular SKILL.md: ' + dir);
+  if (expectedManifest && !skill.bytes?.equals(expectedManifest)) throw new Error('SKILL.md 在分析期间发生变化。');
   const config = settings(options);
   // A single scan uses sibling descriptions only for conflict detection.
   const peers: Profile[] = [];
@@ -190,7 +194,7 @@ export function scanSkillDir(skillDir: string, options: ScanOptions = {}): ScanR
     const peer = manifestAt(other);
     if (peer) peers.push(peer.scope);
   }
-  const report = assemble(skill, [inspect(skill, peers, config)]);
+  const report = assemble(skill, [inspect(skill, peers, config, undefined, undefined, expectedManifest !== undefined)]);
   report.origin = builtinClassifier(options.home)(dir) ? 'builtin' : 'third_party';
   report.hostLabel = '第三方目录';
   return report;
@@ -349,4 +353,20 @@ function scanInventory(state: ReturnType<typeof discover>, options: ScanOptions)
   } finally {
     for (const job of jobs) job.close();
   }
+}
+
+/** Scan the exact synthesized text without inventory, I/O or user allowlists. */
+export function scanRuleText(text: string) {
+  const manifest = source('AGENTS.md', text);
+  const hits: RuleHit[] = [];
+  const seen = new Set<string>();
+  const emit: Emit = (rule, line) => {
+    if (seen.has(rule.ruleId)) return;
+    seen.add(rule.ruleId);
+    hits.push({ ...rule, file: manifest.file, line, snippet: manifest.snippet(line) });
+  };
+  for (const check of [malware, exfil, evasion, injection, escalation, ast, novel]) check(manifest, emit, manifest);
+  const toxic = toxicFlow(industry(manifest, manifest, emit));
+  if (toxic) hits.push(toxic);
+  return hits;
 }

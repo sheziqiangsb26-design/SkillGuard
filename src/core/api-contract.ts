@@ -15,6 +15,7 @@ export const ruleHitSchema = z.strictObject({
   ruleId: text, severity: z.enum(['critical', 'high', 'medium', 'low']),
   category: z.enum(['R1_MALWARE', 'R2_EXFIL', 'R3_EVASION', 'R4_INJECTION', 'R5_ESCALATION',
     'R6_SCRIPT_AST', 'R7_BLOAT', 'R8_MD_EXFIL', 'R9_TOOL_SHADOW', 'R10_SUPPLY_SPLIT']),
+  atlasRef: text.optional(), astRef: text.optional(),
   owaspRef: text, isRedline: z.boolean(), file: text, line: z.int().positive(),
   snippet: z.string().max(160), plainReason: text, fixAdvice: text,
 }) satisfies z.ZodType<RuleHit>;
@@ -47,6 +48,11 @@ export const canarySchema = z.strictObject({
   mode: z.enum(['api', 'session_blind']).optional(), profileName: text.optional(), assistedFlag: z.boolean().optional(),
   runId: text, timestamp, modelLabel: text, status: z.enum(['normal', 'drift', 'suspected_downgrade']),
   totalScore: score, avgTtftMs: z.number().nonnegative(), tokensPerSec: z.number().nonnegative(),
+  coldTtftMs: z.number().nonnegative().optional(), durationMs: z.number().nonnegative().optional(), totalTokens: count.optional(),
+  responseModel: text.optional(), responseModelChanged: z.boolean().optional(),
+  systemFingerprint: text.optional(), fingerprintChanged: z.boolean().optional(),
+  behaviorHash: digest.optional(), behaviorSamples: z.array(digest).length(6).optional(),
+  driftRate: z.number().min(0).max(1).optional(), baselineKey: digest.optional(),
   summary: text, probeDetails: z.array(z.strictObject({
     probeId: text, name: text, passed: z.boolean(), score: z.number(), ttftMs: z.number().nonnegative(),
     reason: z.string(),
@@ -59,6 +65,7 @@ export const distillCardSchema = z.strictObject({
 }) satisfies z.ZodType<DistillRuleCard>;
 
 export const API_PATHS = {
+  health: '/api/health',
   overview: '/api/overview', skills: '/api/skills', scan: '/api/skills/scan',
   quarantine: '/api/quarantine', fetch: '/api/quarantine/fetch',
   approve: '/api/quarantine/:id/approve', purge: '/api/quarantine/:id/purge',
@@ -78,6 +85,9 @@ function route<const M extends 'GET' | 'POST', const P extends string, I extends
 const empty = z.strictObject({}).optional();
 const ok = z.strictObject({ ok: z.literal(true) });
 const cards = z.array(distillCardSchema);
+export const skillDirsSchema = z.array(text).min(1).max(128);
+export const distillAnalysisSchema = z.strictObject({ cards, managedText: text, sourceTokens: count,
+  estimatedTokens: count.max(600), savedPercent: score, unsafe: z.boolean() });
 const selection = z.strictObject({ cards, targetPath: text });
 const events = z.array(auditEntrySchema);
 const reports = z.array(scanReportSchema);
@@ -119,7 +129,11 @@ export const API_CONTRACT = {
   canaryRun: route('POST', paths.canaryRun, z.strictObject({
     modelLabel: canaryLabel.optional(), profile: canaryLabel.optional(),
   }).optional(), canarySchema),
-  analyze: route('POST', paths.analyze, z.strictObject({ skillDir: text }), cards),
+  analyze: route('POST', paths.analyze,
+    z.union([z.strictObject({ skillDir: text }), z.strictObject({ skillDirs: skillDirsSchema })]),
+    z.union([cards, distillAnalysisSchema])),
+  health: route('GET', paths.health, empty, z.strictObject({ app: z.literal('skillguard'),
+    version: z.string().regex(/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/), pid: z.int().positive() })),
   preview: route('POST', paths.preview, selection, z.strictObject({ diff: z.string(), targetPath: text, estimatedTokens: count })),
   apply: route('POST', paths.apply, selection, ok.extend({ backupPath: text, targetPath: text })),
   rollback: route('POST', paths.rollback, z.strictObject({ backupPath: text }), ok),
