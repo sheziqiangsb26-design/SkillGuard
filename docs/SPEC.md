@@ -146,6 +146,7 @@ export interface DistillRuleCard {
 | `GET /api/audit` | 获取防篡改账本、哈希链完整性校验与后台隐蔽行为抽查结果 | `{ intact: boolean, tamperedAtSeq?: number, anomalies: AuditEntry[], entries: AuditEntry[] }` |
 | `GET /api/whitelist` & `POST /api/whitelist` | 查看/添加个人白名单规则（防止误报打扰） | `{ patterns: string[], paths: string[] }` |
 | `GET /api/health` | 确认本机服务进程、版本和项目作用域 | `{ app, version, pid, projectKey }` |
+| `GET /api/targets` | 探测本机常见宿主 Skills 根目录（用于一键放行） | `Array<{ id, label, path, exists }>` |
 | `GET /api/watcher/status` | 查看本机目录哨兵 | `{ running, lastCheckedAt, alerts }` |
 | `GET /api/canary/profiles` & `POST /api/canary/profiles` | 查看和保存模型配置 | `CanaryProfile[]` |
 | `GET /api/canary/history` & `POST /api/canary/run` | 查看历史或手动运行阶梯能力题、冷热缓存双请求与默认 20 次独立单字采样 | `CanaryRunResult[]` 或 `CanaryRunResult` |

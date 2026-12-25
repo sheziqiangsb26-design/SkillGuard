@@ -238,6 +238,7 @@ test('real HTTP requests validate every method in the frozen REST contract', asy
   }
   assert.deepEqual(await call('canaryProfiles'), []);
   assert.equal((await call('health')).pid, process.pid);
+  assert.ok((await call('targets')).length >= 5);
   assert.deepEqual(await call('updateCanaryProfiles', []), []);
   assert.equal((await call('watcherStatus')).running, false);
   assert.deepEqual(await call('canaryHistory'), []);

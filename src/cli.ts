@@ -16,7 +16,7 @@ import { guardCommand } from './runtime/hook-guard.ts';
 import { pruneMissingTrustEntries, startWatchDaemon } from './runtime/watcher.ts';
 import { installHook, rollbackHook, uninstallHook } from './runtime/hook-installer.ts';
 import { dashboardUrl, openDashboardBrowser } from './runtime/dashboard.ts';
-import { runSetup, setupTargets, type SetupOptions } from './runtime/setup.ts';
+import { mcpReloadNotice, runSetup, setupTargets, type SetupOptions } from './runtime/setup.ts';
 import { scanAllInstalledSkills, scanSkillDir } from './scanner/index.ts';
 import { scanMcpConfigs } from './scanner/mcp-config.ts';
 import { toSarif } from './scanner/sarif.ts';
@@ -200,6 +200,9 @@ export function createCli() {
     .action((options: SetupOptions) => {
       const result = runSetup(options);
       print(result);
+      if (!options.printOnly && Array.isArray(result) && result.some(row => row.status === 'configured')) {
+        console.error(mcpReloadNotice);
+      }
       if (Array.isArray(result) && result.some(row => row.status === 'blocked')) process.exitCode = 1;
     });
   cli.command('ui').description('启动本机看板和 REST API')

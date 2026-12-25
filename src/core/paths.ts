@@ -12,6 +12,7 @@ export function getPaths() {
     home, audit, canary,
     quarantine: join(home, 'quarantine'),
     reports: join(home, 'reports'),
+    previews: join(home, 'previews'),
     lessons: join(home, 'lessons.jsonl'),
     backups: join(home, 'backups'),
     config: join(home, 'config.json'),
@@ -104,6 +105,7 @@ export function discoverSkillDirs({
 
   const gemini = join(home, '.gemini');
   add('antigravity', join(gemini, 'antigravity/builtin/skills'));
+  add('antigravity', join(gemini, 'config/skills'));
   const plugins = join(gemini, 'config/plugins');
   for (const name of optionalDirectory(() => readdirSync(plugins).sort()) ?? []) {
     add('antigravity', join(plugins, name, 'skills'));
@@ -126,4 +128,39 @@ export function discoverSkillDirs({
   add('dsh', join(home, '.dsh', 'skills'));
   for (const dir of extraDirs) if (dir.trim()) add('extra', resolve(cwd, dir));
   return [...roots.values()];
+}
+
+export interface InstallTarget {
+  id: 'antigravity' | 'codex' | 'claude' | 'orca' | 'cursor';
+  label: string;
+  path: string;
+  exists: boolean;
+}
+
+function resolveTargetCandidate(dir: string): { path: string; exists: boolean } {
+  const real = realDirectory(dir);
+  if (real) return { path: real, exists: true };
+  const resolved = resolve(dir);
+  const parent = resolve(resolved, '..');
+  const realParent = realDirectory(parent);
+  if (realParent) {
+    const leaf = resolved.slice(parent.length).replace(/^[\\/]+/, '');
+    return { path: leaf ? join(realParent, leaf) : realParent, exists: false };
+  }
+  return { path: resolved, exists: false };
+}
+
+export function discoverInstallTargets(home = homedir()): InstallTarget[] {
+  const candidates: Array<{ id: InstallTarget['id']; label: string; dir: string }> = [
+    { id: 'antigravity', label: 'Antigravity', dir: join(home, '.gemini', 'config', 'skills') },
+    { id: 'codex', label: 'Codex', dir: join(home, '.codex', 'skills') },
+    { id: 'claude', label: 'Claude', dir: join(home, '.claude', 'skills') },
+    { id: 'orca', label: 'Orca', dir: join(home, '.agents', 'skills') },
+    { id: 'cursor', label: 'Cursor', dir: join(home, '.cursor', 'rules') },
+  ];
+  return candidates.map(({ id, label, dir }) => ({
+    id,
+    label,
+    ...resolveTargetCandidate(dir),
+  }));
 }

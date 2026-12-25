@@ -1,6 +1,6 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { basename, extname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -11,6 +11,7 @@ import { createSessionChallenge, sessionScope, submissionSchema, submitSessionCh
 import { canarySampleCount, draftRulesSchema, lessonIdsSchema, lessonInputSchema, previewHashSchema, skillDirsSchema, subSkillSelectorsSchema, type SkillLesson } from '../core/api-contract.ts';
 import { canaryLabel } from '../core/config.ts';
 import { LocalError } from '../core/local-error.ts';
+import { discoverInstallTargets } from '../core/paths.ts';
 import type { CanaryRunResult, QuarantineItem, ScanReport } from '../core/types.ts';
 import { version } from '../core/version.ts';
 import { listSkillLessons, recordSkillLesson } from '../distill/lessons.ts';
@@ -46,6 +47,10 @@ const distillArgs = z.strictObject({
   draftRules: draftRulesSchema.optional(), skillName: path.max(128).optional(),
 }).refine(value => !(value.skillDir && value.skillDirs) && Boolean(value.draftRules) === Boolean(value.skillName));
 const distillWriteArgs = distillArgs.safeExtend({ previewHash: previewHashSchema });
+function toFileUrl(filePath: string) {
+  return pathToFileURL(filePath).href;
+}
+
 function reply(result: unknown, ...lines: string[]): CallToolResult {
   const summaryText = lines.join('\n');
   return { content: [{ type: 'text', text: summaryText }], structuredContent: { summaryText, result } };
@@ -169,11 +174,22 @@ const tools = {
         ...pending.slice(0, 3).map(item => quarantineLine(item, quarantineReports(item).root.name)),
         ...(pending.length ? ['可按隔离编号查看子项。'] : []));
     }),
-  approve_quarantine: tool('用户确认后放行安全隔离项，不支持强制安装。',
-    z.strictObject({ id, targetDir: path, subSkills: subSkillSelectorsSchema.optional() }), false, input => {
-      const result = approve(input.id, input.targetDir, { subSkills: input.subSkills });
+  approve_quarantine: tool('用户确认后放行安全隔离项，支持传 host（antigravity/codex/claude/orca/cursor）免填路径，不支持强制安装。',
+    z.strictObject({
+      id,
+      host: z.enum(['antigravity', 'codex', 'claude', 'orca', 'cursor']).optional(),
+      targetDir: path.optional(),
+      subSkills: subSkillSelectorsSchema.optional(),
+    }).refine(value => Boolean(value.host) || Boolean(value.targetDir), { message: '请指定 host 或 targetDir。' }), false, input => {
+      let resolvedDir = input.targetDir;
+      if (!resolvedDir && input.host) {
+        const match = discoverInstallTargets().find(target => target.id === input.host);
+        if (!match) throw new LocalError('未找到指定宿主安装目录。');
+        resolvedDir = match.path;
+      }
+      const result = approve(input.id, resolvedDir!, { subSkills: input.subSkills });
       const installedCount = result.installedPaths?.length ?? 1;
-      return reply({ ok: true, itemId: input.id, installedCount },
+      return reply({ ok: true, itemId: input.id, installedCount, targetDir: resolvedDir },
         '已安装 ' + installedCount + ' 项并登记信任基线。', '隔离编号 ' + input.id + '。');
     }),
   purge_quarantine: tool('用户确认后永久删除隔离副本。', z.strictObject({ id }), false, input =>
@@ -205,29 +221,32 @@ const tools = {
   }),
   submit_session_canary: tool('提交盲测，answers 为题目编号到答案字符串的映射或顺序数组。',
     submissionSchema, false, input => battle(submitSessionChallenge(input))),
-  preview_rule_distill: tool('在对话预览 AGENTS.md 草案和差异。可仅传 draftRules 与 skillName；也支持非危险隔离项。',
+  preview_rule_distill: tool('在对话预览托管规则草案、可点击本地 Markdown 预览文件与差异。可仅传 draftRules 与 skillName；也支持非危险隔离项。',
     distillArgs, true, ({ skillDir, targetPath, ...input }, options) => {
-      const { previewHash, estimatedTokens, managedMarkdown, reviewDiff, conflicts, unresolved } = previewDistillFromSources(
-        { ...input, skillDirs: skillDir ? [skillDir] : input.skillDirs }, targetPath, { ...options.scan, mcpMode: true });
+      const { previewHash, previewFilePath, targetPath: resolvedTarget, estimatedTokens, managedMarkdown, reviewDiff, conflicts, unresolved } =
+        previewDistillFromSources(
+          { ...input, skillDirs: skillDir ? [skillDir] : input.skillDirs }, targetPath, { ...options.scan, mcpMode: true });
       const safeRule = (rule: string) => scanRuleText(rule).some(hit => hit.isRedline) ? '[旧规则含红线，已隐藏]' : rule;
       const shownConflicts = conflicts.toSorted((a, b) => Number(b.unresolved) - Number(a.unresolved)).slice(0, 10)
         .map(({ kept, other, unresolved }) => ({ kept: safeRule(kept), other: safeRule(other), unresolved }));
       const fence = '\x60'.repeat(Math.max(3, ...[...reviewDiff.matchAll(/\x60+/g)].map(match => match[0].length + 1)));
-      return reply({ previewHash, estimatedTokens, managedMarkdown, diff: reviewDiff, conflicts: shownConflicts,
-        conflictCount: conflicts.length, unresolved },
-      '### AGENTS.md 托管区草案', '', managedMarkdown.trimEnd(), '', '### 差异', '',
+      const previewLink = `[打开预览文档](${toFileUrl(previewFilePath)})`;
+      return reply({ previewHash, previewFilePath, targetPath: resolvedTarget, estimatedTokens, managedMarkdown, diff: reviewDiff,
+        conflicts: shownConflicts, conflictCount: conflicts.length, unresolved },
+      previewLink, '', '### 托管区草案', '', managedMarkdown.trimEnd(), '', '### 差异', '',
       ...(reviewDiff ? [fence + 'diff', reviewDiff.trimEnd(), fence] : ['托管区内容一致。']),
       ...shownConflicts.map(conflict => (conflict.unresolved ? '待选择｜' : '异值｜保留 ') + conflict.kept + ' ↔ ' + conflict.other),
       ...(unresolved ? ['有冲突待选择，确认前请重新预览。'] : []), '', 'previewHash ' + previewHash);
     }),
-  apply_rule_distill: tool('用户确认预览后复扫并写入当前项目 AGENTS.md 的托管区块。',
+  apply_rule_distill: tool('用户确认预览后复扫并写入目标规则文件的托管区块。',
     distillWriteArgs, false, ({ skillDir, targetPath, previewHash, ...input }, options) => {
       const applied = applyDistillFromSources({ ...input, skillDirs: skillDir ? [skillDir] : input.skillDirs }, targetPath,
         { ...options.scan, mcpMode: true, previewHash });
       const backupPath = backupAlias(applied.backupPath);
       const selectedId = input.quarantineId ? '隔离编号 ' + input.quarantineId + '。' : '';
-      return reply({ ok: true, backupPath, targetPath: 'AGENTS.md' },
-        (input.draftRules ? '已更新当前项目规则，并归档本次确认的经验。' : '已备份并更新当前项目规则。') + selectedId,
+      return reply({ ok: true, backupPath, targetPath: applied.targetPath },
+        (input.draftRules ? '已更新目标规则，并归档本次确认的经验。' : '已备份并更新目标规则。') + selectedId,
+        'targetPath ' + applied.targetPath,
         'backupPath ' + backupPath, '可用该别名回滚。');
     }),
   rollback_rule_distill: tool('确认后以备份别名回滚当前项目 AGENTS.md，写入后有编辑时会停止。',

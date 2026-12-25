@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import {
-  lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync,
+  existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { LocalError } from './local-error.ts';
 
 export function within(root: string, path: string) {
@@ -25,6 +25,27 @@ export function checkedPath(path: string) {
     if (p === dirname(p)) break;
   }
   return full;
+}
+
+// Resolve legitimate parent-chain directory junctions/symlinks (e.g. Windows
+// .codex symlinked elsewhere) while still validating the resolved root and
+// keeping inner-package traversal strictly lstat-based.
+export function resolveBoundaryRoot(dir: string): string {
+  if (!dir.trim() || dir.includes('\0') || dir.split(/[\\/]/).includes('..')) {
+    throw new LocalError('本地路径为空或包含上级目录。');
+  }
+  const full = resolve(dir);
+  if (existsSync(full)) return checkedPath(realpathSync.native(full));
+  const tail: string[] = [];
+  let current = full;
+  while (!existsSync(current)) {
+    const parent = dirname(current);
+    if (parent === current) break;
+    tail.unshift(basename(current));
+    current = parent;
+  }
+  const base = existsSync(current) ? realpathSync.native(current) : current;
+  return checkedPath(tail.length ? join(base, ...tail) : base);
 }
 
 export function ensureDir(path: string) {

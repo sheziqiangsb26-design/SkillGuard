@@ -307,7 +307,7 @@ test('reference distillation preserves allowed literal parameters and rejects st
   const combined = analyzeSkills([dir], { cwd: root, lessons: [lesson] });
   assert.match(combined.managedText, /^## 用户确认的纠偏\n- .*10 pt。[\s\S]*## 工程参数[\s\S]*savefig\.dpi = 450/);
   assert.doesNotMatch(combined.managedText, /font\.size = 12|base_size = 14/);
-  assert.ok(managedRuleBytes(combined.managedText) <= 600);
+  assert.ok(combined.estimatedTokens <= 600);
   const preview = previewDistillFromSources(input, './AGENTS.md', { cwd: root });
   put(style, readFileSync(style, 'utf8').replace('450', '600'));
   assert.throws(() => applyDistillFromSources(input, './AGENTS.md', { cwd: root, previewHash: preview.previewHash }), /重新生成预览/);

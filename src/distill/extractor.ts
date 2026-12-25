@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import type { SkillLesson } from '../core/api-contract.ts';
 import { LocalError } from '../core/local-error.ts';
 import { pathKey } from '../core/paths.ts';
-import { checkedPath, readOptional } from '../core/storage.ts';
+import { checkedPath, readOptional, resolveBoundaryRoot } from '../core/storage.ts';
 import type { DistillRuleCard } from '../core/types.ts';
 import { descriptionOf, estimateTokens, languageRequirements } from '../scanner/bloat.ts';
 import { source } from '../scanner/evidence.ts';
@@ -51,7 +51,7 @@ function splitRules(text: string) {
 }
 
 function inspectSkill(skillDir: string, options: ScanOptions, batch = false, referenceBudget = maxReferenceBytes, expectedHash?: string) {
-  const dir = checkedPath(skillDir);
+  const dir = resolveBoundaryRoot(skillDir);
   const manifestPath = join(dir, 'SKILL.md');
   const stat = lstatSync(manifestPath, { throwIfNoEntry: false });
   if (!stat?.isFile() || stat.size > maxSourceBytes) throw new LocalError('SKILL.md 缺失或超过 512 KiB。');
@@ -253,11 +253,30 @@ export function mergeConversationRules(current: string, drafts: string[], histor
   const heading = '## ' + lessonSection;
   function managedText() {
     const lines = [...original];
-    const section = lines.indexOf(heading);
-    const rules = additions.map(rule => '- ' + rule);
-    if (rules.length && section >= 0) lines.splice(section + 1, 0, ...rules);
-    else if (rules.length) lines.push('', heading, ...rules);
-    return lines.join('\n').trim();
+    const sectionIndex = lines.indexOf(heading);
+    const pinned: string[] = [];
+    const rest: string[] = [];
+    if (sectionIndex >= 0) {
+      let sectionEnd = lines.length;
+      for (let i = sectionIndex + 1; i < lines.length; i++) {
+        if (/^##\s+/.test(lines[i])) {
+          sectionEnd = i;
+          break;
+        }
+      }
+      pinned.push(...lines.slice(sectionIndex + 1, sectionEnd).filter(line => line.trim()));
+      rest.push(...lines.slice(0, sectionIndex), ...lines.slice(sectionEnd));
+    } else {
+      rest.push(...lines);
+    }
+    while (rest.length && !rest[0].trim()) rest.shift();
+    while (rest.length && !rest[rest.length - 1].trim()) rest.pop();
+    const draftLines = additions.map(rule => '- ' + rule);
+    const mergedPinned = [...draftLines, ...pinned];
+    const parts: string[] = [];
+    if (mergedPinned.length) parts.push([heading, ...mergedPinned].join('\n'));
+    if (rest.length) parts.push(rest.join('\n'));
+    return parts.join('\n\n').trim();
   }
   for (const rule of [...history, ...sourceRules]) {
     const higher = retained.find(previous => differentRuleValue(previous, rule));
@@ -279,19 +298,23 @@ function supersedes(higher: DistillRuleCard, lower: DistillRuleCard) {
     conflictingRules(higher.content, lower.content) || similar(grams(higher.content), grams(lower.content));
 }
 
+function isStrongConstraint(text: string) {
+  return /\b(?:must not|should not|may not|do not|don['’]t|never|must|always|should|required)\b|严禁|禁止|不得|不要|切勿|不允许|必须|务必|始终|应当/i.test(text);
+}
+
 export function analyzeSkills(skillDirs: string[], options: DistillAnalysisOptions = {}) {
   const lessons = options.lessons ?? [];
   if ((!skillDirs.length && !lessons.length) || skillDirs.length > 128) throw new LocalError('请选择技能或已确认的经验。');
   const corrections = lessons.map(lessonCard);
   const cards = [...corrections];
   const parameters: DistillRuleCard[] = [];
-  const groups: DistillRuleCard[][] = distillSections.map(() => []);
+  const sectionQueues: DistillRuleCard[][][] = distillSections.map(() => []);
   const sources = createHash('sha256');
   for (const lesson of lessons) sources.update(JSON.stringify([lesson.id, lesson.skillName, lesson.rule, lesson.scope, lesson.projectRoot]));
   let sourceTokens = corrections.reduce((total, card) => total + card.estimatedTokens, 0), sourceBytes = 0, referenceBytes = 0;
   let unsafe = false;
   const dirs = new Map(skillDirs.map(dir => {
-    const absolute = checkedPath(dir);
+    const absolute = resolveBoundaryRoot(dir);
     return [pathKey(absolute), absolute];
   }));
   for (const [index, dir] of [...dirs.values()].entries()) {
@@ -317,12 +340,25 @@ export function analyzeSkills(skillDirs: string[], options: DistillAnalysisOptio
           const candidate = { ...base, id: base.id + '-' + n, title: distillSections[section], content,
             estimatedTokens: estimateTokens(content) };
           cards.push(candidate);
-          groups[section].push(candidate);
+          (sectionQueues[section][index] ??= []).push(candidate);
         }
       }
       if (cards.length > 4096) throw new LocalError('规则条目超过批量分析上限，请减少所选 Skill。');
     }
   }
+  const groups: DistillRuleCard[][] = sectionQueues.map(bySkill => {
+    const buckets = bySkill.filter(Boolean).map(list => {
+      const strong = list.filter(card => isStrongConstraint(card.content));
+      const normal = list.filter(card => !isStrongConstraint(card.content));
+      return [...strong, ...normal];
+    });
+    const interleaved: DistillRuleCard[] = [];
+    const maxRows = Math.max(0, ...buckets.map(bucket => bucket.length));
+    for (let row = 0; row < maxRows; row++) {
+      for (const bucket of buckets) if (bucket[row]) interleaved.push(bucket[row]);
+    }
+    return interleaved;
+  });
   for (const card of [...parameters, ...groups.flat()]) {
     const higher = parameters.includes(card) ? corrections : [...corrections, ...parameters];
     if (higher.some(source => source.bucket === 'keep' && supersedes(source, card))) {
@@ -355,18 +391,19 @@ export function analyzeSkills(skillDirs: string[], options: DistillAnalysisOptio
   const selected: DistillRuleCard[] = [];
   const retained: { card: DistillRuleCard; key: Set<string> }[] = [];
   const ordered = [...corrections, ...parameters];
-  for (let row = 0; row < Math.max(...groups.map(group => group.length)); row++) {
+  for (let row = 0; row < Math.max(0, ...groups.map(group => group.length)); row++) {
     for (const group of groups) if (group[row]) ordered.push(group[row]);
   }
-  // Count every byte of the CRLF representation, including the managed markers.
+  // Enforce the 600-token budget across the rendered managed block and markers.
   for (const card of ordered) {
     if (card.bucket !== 'keep') continue;
     const key = grams(card.content);
     const duplicate = retained.some(previous => similar(previous.key, key) &&
       !conflictingRules(previous.card.content, card.content));
-    if (duplicate || managedRuleBytes(renderDistillSections([...selected, card])) > distillLimit) {
+    const rendered = [managedBegin, renderDistillSections([...selected, card]), managedEnd].join('\n');
+    if (duplicate || estimateTokens(rendered) > distillLimit) {
       card.bucket = 'bloat_degrade';
-      card.reason = duplicate ? '与已保留句子相似。' : '已达到 600 词元的保守上限。';
+      card.reason = duplicate ? '与已保留句子相似。' : '已达到 600 词元上限。';
       continue;
     }
     retained.push({ card, key });

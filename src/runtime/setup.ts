@@ -378,6 +378,8 @@ function configure(name: WritableHost, target: string, skillDir: string, config:
   }
 }
 
+export const mcpReloadNotice = '更新构建或执行 setup 后，请重载宿主 MCP 连接或新开对话窗口使新版工具生效。';
+
 export function runSetup({ target = 'all', printOnly, rollback, home }: SetupOptions = {}) {
   const paths = mcpHostPaths(home);
   const baseHome = home ?? homedir();

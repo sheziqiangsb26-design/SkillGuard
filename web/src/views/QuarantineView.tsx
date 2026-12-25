@@ -11,7 +11,7 @@ import {
 import { EmptyStateRow, GroupSectionTitle, MacModal, PageHeader } from '../components/Primitives';
 import { SkillDetailDrawer } from '../components/SkillDetailDrawer';
 import { PillTag, StatusDot, ratingToDot } from '../components/StatusBadge';
-import type { QuarantineItem, QuarantineSelection, RatingLevel, ScanReport } from '../types';
+import type { InstallTarget, QuarantineItem, QuarantineSelection, RatingLevel, ScanReport } from '../types';
 
 type SubSkill = NonNullable<QuarantineItem['subSkills']>[number];
 type Approval = { id: string; targetDir: string; force?: boolean; subSkills?: string[] };
@@ -35,12 +35,14 @@ const BUNDLE_RATING_TONE: Record<RatingLevel, 'green' | 'blue' | 'orange' | 'red
 
 export function QuarantineView({
   items,
+  targets = [],
   onFetch,
   onApprove,
   onPurge,
   onGoToDistill,
 }: {
   items: QuarantineItem[];
+  targets?: InstallTarget[];
   onFetch: (source: string) => Promise<void>;
   onApprove: (approval: Approval) => Promise<void>;
   onPurge: (id: string) => Promise<void>;
@@ -52,6 +54,7 @@ export function QuarantineView({
   const [drawer, setDrawer] = useState<{ item: QuarantineItem; sub?: SubSkill } | null>(null);
   const [approval, setApproval] = useState<QuarantineItem | null>(null);
   const [targetDir, setTargetDir] = useState('');
+  const [showCustomDir, setShowCustomDir] = useState(false);
   const [selectedMap, setSelectedMap] = useState<Record<string, string[]>>({});
   const [error, setError] = useState('');
 
@@ -118,6 +121,9 @@ export function QuarantineView({
 
   function openApproval(item: QuarantineItem) {
     setError('');
+    setShowCustomDir(false);
+    const preferred = targets.find((t) => t.exists) ?? targets[0];
+    setTargetDir(preferred?.path ?? '');
     setApproval(item);
   }
 
@@ -580,15 +586,62 @@ export function QuarantineView({
             </div>
           ) : null}
 
-          <div className="space-y-1">
-            <label className="block text-[12px] text-[#6E6E73]">目标安装目录</label>
-            <input
-              value={targetDir}
-              onChange={(e) => setTargetDir(e.target.value)}
-              placeholder="本机技能根目录绝对路径"
-              aria-label="目标安装路径"
-              className="macos-input w-full font-mono text-[12px]"
-            />
+          <div className="space-y-2">
+            <label className="block text-[12px] text-[#6E6E73]">目标宿主</label>
+            {targets.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {targets.map((target) => {
+                  const selected = targetDir.trim() === target.path;
+                  return (
+                    <button
+                      key={target.id}
+                      type="button"
+                      disabled={Boolean(busyId)}
+                      onClick={() => {
+                        setTargetDir(target.path);
+                        setShowCustomDir(false);
+                      }}
+                      className={`inline-flex items-center gap-1.5 rounded-[7px] border px-2.5 h-[28px] text-[12px] font-medium transition-colors ${
+                        selected
+                          ? 'bg-[#0071E3] border-[#0071E3] text-white'
+                          : target.exists
+                            ? 'bg-white border-black/[0.12] text-[#1D1D1F] hover:bg-black/[0.03]'
+                            : 'bg-[#F5F5F7] border-black/[0.08] text-[#6E6E73] hover:bg-black/[0.05]'
+                      }`}
+                    >
+                      <span
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          selected
+                            ? 'bg-white'
+                            : target.exists
+                              ? 'bg-[#34C759]'
+                              : 'bg-[#AEAEB2]'
+                        }`}
+                      />
+                      <span>{target.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {targets.length > 0 && !showCustomDir ? (
+              <button
+                type="button"
+                onClick={() => setShowCustomDir(true)}
+                className="text-[11.5px] text-[#0071E3] hover:underline"
+              >
+                其他目录
+              </button>
+            ) : (
+              <input
+                value={targetDir}
+                onChange={(e) => setTargetDir(e.target.value)}
+                placeholder="本机技能根目录绝对路径"
+                aria-label="目标安装路径"
+                className="macos-input w-full font-mono text-[12px]"
+              />
+            )}
           </div>
 
           {error ? (

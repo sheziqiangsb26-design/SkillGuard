@@ -83,6 +83,8 @@ skillguard setup --rollback <backup-path>
 
 `--print-only`, `dsh`, and `t3code` never write to disk. If an unmanaged or locally edited skill already exists at the target directory, SkillGuard refuses to overwrite it.
 
+> **Reminder**: After rebuilding or running `setup`, reload the host MCP connection or open a new chat window so the updated tools take effect.
+
 ---
 
 ## Core Design & Default Scope

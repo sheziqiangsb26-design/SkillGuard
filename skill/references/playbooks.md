@@ -9,9 +9,10 @@
 - 用户明确要求打开看板时才调用 open_dashboard。默认打开独立小窗，mode: "link" 返回本机链接。
 
 ## 经验与规则
-- 用户提出蒸馏时，从当前对话提炼真实纠偏和偏好。preview_rule_distill 可仅传 skillName 与 draftRules，在对话中展示托管区草案、差异和异值冲突。
-- 用户确认后用相同参数和 previewHash 调 apply_rule_distill，备份、写入 AGENTS.md 并归档已确认的规则。单次确认即可。backupPath 可交给 rollback_rule_distill。
-- 既有技能蒸馏也可传 skillDirs，或传 quarantineId 与 subSkill 选择非危险子项。明确要求单独记经验时可用 record_skill_lesson。项目范围为默认值。
+- 路径一（私人定制蒸馏）：“把我在上面和这个 Skill 改出来的私人定制/偏好蒸馏出来” → 提炼真实纠偏与偏好为 draftRules，配对应 skillName 调 preview_rule_distill（自动合并本机同名非红线源 Skill 的核心规则，置顶“用户确认的纠偏”）。
+- 路径二（多技能合并蒸馏）：“把 A + B 两个 Skill 合并蒸馏给我看” → 传 skillDirs（或 quarantineId 与 subSkill）调 preview_rule_distill，在对话返回完整可读 Markdown 与可点开的本地 `.md` 预览文件链接。
+- 用户确认满意后，用相同参数和 previewHash 调 apply_rule_distill（支持显式指定目标规则文件，仅限工作区白名单），自动备份、复扫落盘并归档。backupPath 可交给 rollback_rule_distill。
+- 明确要求单独记经验时可用 record_skill_lesson。项目范围为默认值。
 
 ## 模型探针
 用 start_session_canary 读取完整 JSON。独立作答，十分钟内用 submit_session_canary 提交 answers、knowledgeAnswers 与 formatSample。填写已知的 host 和 reasoningEffort，便于比较同宿主同档位历史。报告说明能力档位、行为漂移和知识锚点。run_model_canary 需用户同意使用模型额度，默认采样 20 次并测冷热缓存。结论是比对信号，具体小版本仍无法确认。

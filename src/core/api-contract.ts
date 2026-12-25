@@ -101,9 +101,17 @@ export const lessonSchema = lessonInputSchema.extend({
 export type SkillLesson = z.output<typeof lessonSchema>;
 export const lessonIdsSchema = z.array(z.uuid()).min(1).max(128);
 
+export const installTargetSchema = z.strictObject({
+  id: z.enum(['antigravity', 'codex', 'claude', 'orca', 'cursor']),
+  label: text,
+  path: text,
+  exists: z.boolean(),
+});
+
 export const API_PATHS = {
   lessons: '/api/lessons', deleteLesson: '/api/lessons/:id', fromLessons: '/api/distill/from-lessons',
   health: '/api/health',
+  targets: '/api/targets',
   overview: '/api/overview', skills: '/api/skills', scan: '/api/skills/scan',
   quarantine: '/api/quarantine', fetch: '/api/quarantine/fetch',
   approve: '/api/quarantine/:id/approve', purge: '/api/quarantine/:id/purge',
@@ -188,6 +196,7 @@ export const API_CONTRACT = {
     z.union([cards, distillAnalysisSchema])),
   health: route('GET', paths.health, empty, z.strictObject({ app: z.literal('skillguard'),
     version: z.string().regex(/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/), pid: z.int().positive(), projectKey: digest })),
+  targets: route('GET', paths.targets, empty, z.array(installTargetSchema)),
   preview: route('POST', paths.preview, selection, z.strictObject({ diff: z.string(), targetPath: text, estimatedTokens: count, previewHash: digest })),
   apply: route('POST', paths.apply, selection, ok.extend({ backupPath: text, targetPath: text })),
   rollback: route('POST', paths.rollback, z.strictObject({ backupPath: text }), ok),

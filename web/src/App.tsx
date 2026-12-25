@@ -15,6 +15,7 @@ import type {
   AuditResponse,
   CanaryProfile,
   CanaryRunResult,
+  InstallTarget,
   OverviewResponse,
   QuarantineItem,
   QuarantineSelection,
@@ -34,6 +35,7 @@ export function App() {
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [reports, setReports] = useState<ScanReport[]>([]);
+  const [installTargets, setInstallTargets] = useState<InstallTarget[]>([]);
   const [quarantine, setQuarantine] = useState<QuarantineItem[]>([]);
   const [audit, setAudit] = useState<AuditResponse | null>(null);
   const [watcher, setWatcher] = useState<WatcherStatusResponse | null>(null);
@@ -49,7 +51,7 @@ export function App() {
   const [distillQuarantine, setDistillQuarantine] = useState<QuarantineSelection | null>(null);
 
   const loadAll = useCallback(async (withBuiltin: boolean) => {
-    const [ov, sk, qt, au, wt, wl, cp, ch] = await Promise.all([
+    const [ov, sk, qt, au, wt, wl, cp, ch, tg] = await Promise.all([
       apiClient.getOverview(withBuiltin),
       apiClient.getSkills(withBuiltin),
       apiClient.getQuarantine(),
@@ -58,6 +60,7 @@ export function App() {
       apiClient.getWhitelist(),
       apiClient.getCanaryProfiles(),
       apiClient.getCanaryHistory(),
+      apiClient.getTargets(),
     ]);
     setOverview(ov);
     setReports(sk);
@@ -67,6 +70,7 @@ export function App() {
     setWhitelist(wl);
     setCanaryProfiles(cp);
     setCanaryHistory(ch);
+    setInstallTargets(tg);
     setLoading(false);
   }, []);
 
@@ -209,6 +213,7 @@ export function App() {
       ) : activeView === 'quarantine' ? (
         <QuarantineView
           items={quarantine}
+          targets={installTargets}
           onFetch={handleFetchQuarantine}
           onApprove={handleApproveQuarantine}
           onPurge={handlePurgeQuarantine}

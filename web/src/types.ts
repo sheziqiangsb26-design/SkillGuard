@@ -264,4 +264,11 @@ export interface ApproveResponse {
   installedPaths?: string[];
 }
 
+export interface InstallTarget {
+  id: 'antigravity' | 'codex' | 'claude' | 'orca' | 'cursor';
+  label: string;
+  path: string;
+  exists: boolean;
+}
+
 export type ViewKey = 'skills' | 'quarantine' | 'audit' | 'canary' | 'distill';

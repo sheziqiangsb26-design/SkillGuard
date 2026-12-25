@@ -31,6 +31,7 @@ test('all data paths follow SKILLGUARD_HOME at call time', t => {
     home,
     quarantine: join(home, 'quarantine'),
     reports: join(home, 'reports'),
+    previews: join(home, 'previews'),
     lessons: join(home, 'lessons.jsonl'),
     audit: join(home, 'audit'),
     canary: join(home, 'canary'),

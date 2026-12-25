@@ -16,7 +16,7 @@ import { toSarif } from '../src/scanner/sarif.ts';
 const repo = dirname(import.meta.dirname);
 
 function sandbox(t: TestContext) {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'skillguard-v10-')));
+  const root = realpathSync.native(mkdtempSync(join(import.meta.dirname, '.temp-v10-')));
   const previous = process.env.SKILLGUARD_HOME;
   process.env.SKILLGUARD_HOME = join(root, 'state');
   t.after(() => {

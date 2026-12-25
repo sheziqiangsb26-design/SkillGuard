@@ -8,6 +8,7 @@ import type {
   DistillPreviewResponse,
   DistillSelection,
   DistillSources,
+  InstallTarget,
   OkResponse,
   OverviewResponse,
   QuarantineItem,
@@ -25,6 +26,7 @@ import {
   INITIAL_MOCK_PROFILES,
   INITIAL_MOCK_QUARANTINE,
   INITIAL_MOCK_REPORTS,
+  INITIAL_MOCK_TARGETS,
   INITIAL_MOCK_WATCHER,
   INITIAL_MOCK_WHITELIST,
   buildEngineeringProbes,
@@ -37,6 +39,7 @@ import {
 export const API_PATHS = {
   overview: '/api/overview',
   skills: '/api/skills',
+  targets: '/api/targets',
   scan: '/api/skills/scan',
   quarantine: '/api/quarantine',
   fetch: '/api/quarantine/fetch',
@@ -250,6 +253,10 @@ export const apiClient = {
   getSkills(includeBuiltin = false): Promise<ScanReport[]> {
     const url = `${API_PATHS.skills}?includeBuiltin=${includeBuiltin ? 'true' : 'false'}`;
     return requestJson(url, undefined, () => filterMockReports(includeBuiltin));
+  },
+
+  getTargets(): Promise<InstallTarget[]> {
+    return requestJson(API_PATHS.targets, undefined, () => structuredClone(INITIAL_MOCK_TARGETS));
   },
 
   runScan(includeBuiltin = false): Promise<ScanTriggerResponse> {

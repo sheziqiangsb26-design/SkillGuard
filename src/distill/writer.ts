@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, extname, isAbsolute, join } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import type { SkillLesson } from '../core/api-contract.ts';
 import { LocalError } from '../core/local-error.ts';
@@ -8,9 +8,9 @@ import { getPaths } from '../core/paths.ts';
 import { atomicWrite, checkedPath, ensureDir, locked, readOptional, within } from '../core/storage.ts';
 import type { DistillRuleCard } from '../core/types.ts';
 import { getQuarantinePayloadForDistill } from '../quarantine/manager.ts';
-import { scanRuleText, type ScanOptions } from '../scanner/index.ts';
+import { inventoryPaths, scanRuleText, type ScanOptions } from '../scanner/index.ts';
 import { estimateTokens } from '../scanner/bloat.ts';
-import { analyzeSkills, distillLimit, distillSelection, managedBegin as begin, managedEnd as end, managedRuleBytes,
+import { analyzeSkills, distillLimit, distillSelection, managedBegin as begin, managedEnd as end,
   mergeConversationRules } from './extractor.ts';
 import { cleanDraft, draftLessons, equivalentRules, selectSkillLessons, withDraftPromotion, withLessonPromotion } from './lessons.ts';
 
@@ -56,7 +56,7 @@ function prepare(cards: DistillRuleCard[], target: string, original: Buffer | un
   const managedMarkdown = managed(content);
   const estimatedTokens = estimateTokens(managedMarkdown);
   if (content.includes(begin) || content.includes(end)) throw new LocalError('规则卡片不能包含托管标记。');
-  if ((conversation ? estimatedTokens : managedRuleBytes(content)) > distillLimit) {
+  if (estimatedTokens > distillLimit) {
     throw new DistillRefusal('托管规则连同标记超过 600 词元预算。');
   }
   if (scanRuleText(content).some(hit => conversation ? hit.isRedline : hit.category !== 'R7_BLOAT')) {
@@ -186,16 +186,72 @@ export function applyDistill(cards: DistillRuleCard[], targetPath: string, previ
   return writeSelection(targetPath, () => ({ cards }), previewHash);
 }
 
+const maxPreviewFiles = 50;
+
+export function savePreviewFile(previewHash: string, managedMarkdown: string): string {
+  const dir = ensureDir(getPaths().previews);
+  const filePath = join(dir, 'distill-' + previewHash.slice(0, 8) + '.md');
+  atomicWrite(filePath, managedMarkdown);
+  const files = readdirSync(dir)
+    .filter(name => /^distill-[a-f0-9]{8}\.md$/i.test(name))
+    .map(name => {
+      const full = join(dir, name);
+      try { return { full, mtimeMs: statSync(full).mtimeMs }; }
+      catch { return undefined; }
+    })
+    .filter((entry): entry is { full: string; mtimeMs: number } => Boolean(entry))
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const stale of files.slice(maxPreviewFiles)) {
+    rmSync(stale.full, { force: true });
+  }
+  return filePath;
+}
+
+const allowedTargetNames = new Set(['AGENTS.md', 'GEMINI.md', 'CLAUDE.md', 'SKILL.distilled.md']);
+const forbiddenSegments = new Set([
+  '.git', '.ssh', 'node_modules', 'windows', 'program files', 'program files (x86)', 'appdata',
+]);
+const forbiddenPosixPrefixes = ['/etc', '/usr', '/system'];
+
+function isForbiddenTarget(target: string) {
+  if (within(getPaths().home, target)) return true;
+  const parent = dirname(target);
+  const root = parse(target).root;
+  if (parent === root || target === root) return true;
+  const segments = parent.split(sep).map(part => part.toLowerCase());
+  if (segments.some(part => forbiddenSegments.has(part))) return true;
+  if (process.platform !== 'win32') {
+    const lowerParent = parent.toLowerCase();
+    if (forbiddenPosixPrefixes.some(prefix => lowerParent === prefix || lowerParent.startsWith(prefix + '/'))) return true;
+  }
+  return false;
+}
+
 function projectTarget(cwd: string, path?: string) {
   if (path?.split(/[\\/]/).includes('..')) throw new LocalError('规则目标不能包含上级目录。');
   return checkedPath(path && isAbsolute(path) ? path : join(cwd, path ?? 'AGENTS.md'));
 }
 
 function managedTarget(cwd: string, path?: string) {
-  const allowed = projectTarget(cwd);
-  const target = projectTarget(cwd, path);
-  if (!within(allowed, target) || !within(target, allowed)) {
-    throw new DistillRefusal('MCP 仅能修改当前工作目录的 AGENTS.md。');
+  const raw = path?.trim() ? path.trim() : 'AGENTS.md';
+  if (raw.includes('\0') || raw.split(/[\\/]/).includes('..')) {
+    throw new LocalError('规则目标不能包含上级目录或空字符。');
+  }
+  const candidate = resolve(isAbsolute(raw) ? raw : join(cwd, raw));
+  const fileName = basename(candidate);
+  const matchedName = [...allowedTargetNames].find(name => name.toLowerCase() === fileName.toLowerCase());
+  if (!matchedName) {
+    throw new DistillRefusal('目标文件名仅允许 AGENTS.md、GEMINI.md、CLAUDE.md 或 SKILL.distilled.md。');
+  }
+  const parentRaw = dirname(candidate);
+  const parent = existsSync(parentRaw) ? realpathSync.native(parentRaw) : resolve(parentRaw);
+  const target = join(parent, fileName);
+  if (isForbiddenTarget(target)) {
+    throw new DistillRefusal('目标路径位于受保护目录，拒绝写入。');
+  }
+  const stat = lstatSync(target, { throwIfNoEntry: false });
+  if (stat && (stat.isSymbolicLink() || stat.nlink > 1 || !stat.isFile())) {
+    throw new LocalError('目标文件必须是普通文件（Unsafe link）。');
   }
   return target;
 }
@@ -273,14 +329,45 @@ function checkedSelection(result: ReturnType<typeof analyzeDistillSources>, inpu
   return selection;
 }
 
+function matchInstalledSkillByName(skillName: string, options: DistillOptions): string | undefined {
+  const wanted = skillName.trim().normalize('NFKC').toLowerCase();
+  const shortWanted = wanted.split('/').filter(Boolean).at(-1) ?? wanted;
+  if (!shortWanted) return undefined;
+  let entries: ReturnType<typeof inventoryPaths>['entries'];
+  try {
+    entries = inventoryPaths({ ...options, includeBuiltin: false }).entries;
+  } catch {
+    return undefined;
+  }
+  for (const entry of entries) {
+    const dirName = basename(entry.dir).normalize('NFKC').toLowerCase();
+    const composite = `${entry.host}/${dirName}`;
+    if (composite === wanted || dirName === wanted || dirName === shortWanted) {
+      return entry.dir;
+    }
+  }
+  return undefined;
+}
+
 function conversationSelection(input: DistillSources, draft: ReturnType<typeof cleanDraft>,
   pool: ReturnType<typeof draftLessons>, original: Buffer | undefined, options: DistillOptions) {
   const current = managedBlock(original?.toString('utf8') ?? '')?.body ?? '';
-  const analysis = input.skillDirs || input.quarantineId || input.subSkill !== undefined ?
-    analyzeDistillSources(input, options, pool.selected) : undefined;
-  if (analysis?.unsafe) throw new DistillRefusal('源技能含红线，已停止合并。');
-  const skillRules = analysis?.cards.filter(card => card.bucket === 'keep' && !card.id.startsWith('lesson-'))
-    .map(card => card.content) ?? [];
+  let sourceInput: DistillSources | undefined;
+  let autoMatched = false;
+  if (input.skillDirs || input.quarantineId || input.subSkill !== undefined) {
+    sourceInput = input;
+  } else {
+    const matched = matchInstalledSkillByName(draft.skillName, options);
+    if (matched) {
+      sourceInput = { ...input, skillDirs: [matched] };
+      autoMatched = true;
+    }
+  }
+  const analysis = sourceInput ? analyzeDistillSources(sourceInput, options, pool.selected) : undefined;
+  if (analysis?.unsafe && !autoMatched) throw new DistillRefusal('源技能含红线，已停止合并。');
+  const skillRules = !analysis || analysis.unsafe
+    ? []
+    : analysis.cards.filter(card => card.bucket === 'keep' && !card.id.startsWith('lesson-')).map(card => card.content);
   const { managedText, conflicts, retained, unresolved } = mergeConversationRules(current, draft.rules,
     [...pool.selected, ...pool.history].map(lesson => lesson.rule), skillRules);
   const sourceHash = digest(Buffer.from(JSON.stringify([draft, analysis?.sourceHash, pool])));
@@ -299,11 +386,15 @@ export function previewDistillFromSources(input: DistillSources, targetPath?: st
     const original = readOptional(target);
     const { selection, conflicts, unresolved } = conversationSelection(input, draft,
       draftLessons(cwd, draft.skillName, input.lessonIds), original, options);
-    return { ...previewSelection(target, original, selection), conflicts, unresolved };
+    const preview = previewSelection(target, original, selection);
+    const previewFilePath = savePreviewFile(preview.previewHash, preview.managedMarkdown);
+    return { ...preview, previewFilePath, conflicts, unresolved };
   }
   const analysis = analyzeDistillSources(input, options);
   const cards = checkedSelection(analysis, input, false);
-  return { ...previewSelection(targetFile(target), readOptional(target), { cards, sourceHash: analysis.sourceHash }), analysis, conflicts: [],
+  const preview = previewSelection(targetFile(target), readOptional(target), { cards, sourceHash: analysis.sourceHash });
+  const previewFilePath = savePreviewFile(preview.previewHash, preview.managedMarkdown);
+  return { ...preview, previewFilePath, analysis, conflicts: [],
     unresolved: analysis.cards.some(card => card.bucket === 'conflict') };
 }
 

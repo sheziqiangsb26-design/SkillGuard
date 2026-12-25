@@ -40,3 +40,12 @@
 3. **非破坏与可回滚**：修改任何宿主 `hooks.json` 或 `AGENTS.md` 前必须自动时间戳备份至 `~/.skillguard/backups/`；写入 `AGENTS.md` 仅允许操作 `<!-- skillguard:rules:begin/end -->` 托管区块，绝不覆盖用户手写内容。
 4. **靶场样本绝对无害**：`test/fixtures/skills/` 中用于测试木马/窃密/清痕检测的样本均为**纯静态文本特征模拟件**，严禁包含任何真实恶意载荷、真实外网攻击域名或可执行破坏脚本。
 5. **跨平台纯净代码**：全部路径使用 `node:path` 与 `node:os`，兼容 Windows PowerShell、macOS 与 Linux，严禁硬编码个人盘符（如 `D:\` 或 `C:\Users\szq20`）进开源源码！
+
+---
+
+<!-- vibe-coding:baseline:begin -->
+# Vibe Coding 质量闭环基线
+1. **自进化 Harness（动笔前）**：先对齐项目规则、架构红线与踩坑日志；遇纠偏、返工或失败，当轮将防呆规则沉淀回规则区。
+2. **分级 AI CR（改码后）**：纯文档或单文件≤30行微调由主Agent自检；跨文件、>30行逻辑、契约、安全或UI变更，必派只读子Agent多视角审Diff，按`严重度(P0-P2)×置信度(≥80%)`提报，主Agent核源码去误报并修至`file:line`。
+3. **本地CI+真机+Owner终审（交付前）**：必过编译/类型/单测；**禁黑盒交付**（CLI/API跑真实边界，UI启真服务双端实测）；关键变更附 **Owner验收单**（改动模块、真机证据、风险与回滚）。
+<!-- vibe-coding:baseline:end -->

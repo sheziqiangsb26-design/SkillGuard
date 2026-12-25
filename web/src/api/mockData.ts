@@ -4,6 +4,7 @@ import type {
   CanaryProfile,
   CanaryRunResult,
   DistillRuleCard,
+  InstallTarget,
   QuarantineItem,
   SkillLesson,
   ScanReport,
@@ -830,3 +831,11 @@ export function makeMockScanItem(source: string): QuarantineItem {
     report,
   };
 }
+
+export const INITIAL_MOCK_TARGETS: InstallTarget[] = [
+  { id: 'antigravity', label: 'Antigravity', path: '~/.gemini/config/skills', exists: true },
+  { id: 'codex', label: 'Codex', path: '~/.codex/skills', exists: true },
+  { id: 'claude', label: 'Claude', path: '~/.claude/skills', exists: false },
+  { id: 'orca', label: 'Orca', path: '~/.agents/skills', exists: true },
+  { id: 'cursor', label: 'Cursor', path: '~/.cursor/rules', exists: false },
+];

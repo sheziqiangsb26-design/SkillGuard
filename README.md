@@ -83,6 +83,8 @@ skillguard setup --rollback <backup-path>
 
 `--print-only`、`dsh` 与 `t3code` 严守零写盘。若目标 Skill 目录已存在用户手写的非托管同名包或文件已被手动修改，SkillGuard 会停止覆盖并保留原内容。
 
+> **提醒**：更新构建或执行 `setup` 后，请重载宿主 MCP 连接或新开对话窗口使新版工具生效。
+
 ---
 
 ## 核心架构理念与默认边界

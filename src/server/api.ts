@@ -8,7 +8,7 @@ import { loadCanaryHistory, runCanary, type CanaryOptions } from '../canary/runn
 import { API_CONTRACT, type ApiEndpoint, type ApiRequest, type ApiResponse } from '../core/api-contract.ts';
 import { getWhitelist, loadConfig, saveConfig, updateWhitelist } from '../core/config.ts';
 import { LocalError } from '../core/local-error.ts';
-import { dashboardScope } from '../core/paths.ts';
+import { dashboardScope, discoverInstallTargets } from '../core/paths.ts';
 import { within } from '../core/storage.ts';
 import type { QuarantineItem, ScanReport } from '../core/types.ts';
 import { version } from '../core/version.ts';
@@ -118,6 +118,7 @@ function makeHandlers(options: ApiOptions): Handlers {
     updateCanaryProfiles: profiles => saveConfig({ ...loadConfig(), canaryProfiles: profiles }).canaryProfiles!,
     canaryRun: input => runCanary({ ...options.canary, ...input }),
     health: () => ({ app: 'skillguard', version, pid: process.pid, projectKey }),
+    targets: () => discoverInstallTargets(),
     analyze: input => 'quarantineId' in input ? analyzeDistillSources(input, options.scan) :
       'skillDir' in input ? analyzeSkill(input.skillDir, options.scan) : analyzeSkills(input.skillDirs, options.scan),
     preview: input => {
