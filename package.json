@@ -1,7 +1,30 @@
 {
   "name": "skillguard",
   "version": "1.0.0",
+  "description": "Local-first supply-chain firewall and compounding lesson engine for AI coding agent skills (0-token static audits, OWASP ASI/AST & MITRE ATLAS aligned)",
+  "license": "MIT",
   "type": "module",
+  "keywords": [
+    "ai-agent",
+    "mcp",
+    "skill-security",
+    "supply-chain-security",
+    "owasp-agentic",
+    "mitre-atlas",
+    "sarif",
+    "agents-md",
+    "codex",
+    "claude-code",
+    "antigravity"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/sheziqiangsb26-design/skillguard.git"
+  },
+  "homepage": "https://github.com/sheziqiangsb26-design/skillguard#readme",
+  "bugs": {
+    "url": "https://github.com/sheziqiangsb26-design/skillguard/issues"
+  },
   "engines": {
     "node": ">=22.13"
   },
@@ -11,10 +34,15 @@
   "files": [
     "dist",
     "skill",
-    "web/dist"
+    "web/dist",
+    "README.md",
+    "README_EN.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsc",
+    "build:web": "npm --prefix web run build",
+    "prepublishOnly": "npm run build && npm run build:web && npm test",
     "test": "tsc --noEmit -p tsconfig.test.json && node --experimental-strip-types --test \"test/*.test.ts\""
   },
   "dependencies": {

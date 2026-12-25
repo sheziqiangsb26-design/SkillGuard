@@ -1,6 +1,6 @@
 # AGENTS.md — SkillGuard 多智能体协作铁律（Orca 五档金字塔省额度版）
 
-本文件位于 `D:\Orca\skillguard`（Orca 工作区显示名：`skillguard-oss`），是所有 Agent 共同遵守的唯一全局规则。**严禁在对话中重复粘贴本文件或大段源码。**
+本文件位于仓库根目录（Orca 工作区显示名：`skillguard-oss`），是所有 Agent 共同遵守的唯一全局规则。**严禁在对话中重复粘贴本文件或大段源码。**
 
 ---
 
@@ -39,7 +39,7 @@
 2. **外简内严**：内核检测严格对齐 OWASP Agentic Top 10（`ASI01–ASI10`），前台仅呈现 **4 档徽章 + 2 条进度条 + 最多 3 条大白话结论**（点开详情才展开技术证据）。
 3. **非破坏与可回滚**：修改任何宿主 `hooks.json` 或 `AGENTS.md` 前必须自动时间戳备份至 `~/.skillguard/backups/`；写入 `AGENTS.md` 仅允许操作 `<!-- skillguard:rules:begin/end -->` 托管区块，绝不覆盖用户手写内容。
 4. **靶场样本绝对无害**：`test/fixtures/skills/` 中用于测试木马/窃密/清痕检测的样本均为**纯静态文本特征模拟件**，严禁包含任何真实恶意载荷、真实外网攻击域名或可执行破坏脚本。
-5. **跨平台纯净代码**：全部路径使用 `node:path` 与 `node:os`，兼容 Windows PowerShell、macOS 与 Linux，严禁硬编码个人盘符（如 `D:\` 或 `C:\Users\szq20`）进开源源码！
+5. **跨平台纯净代码**：全部路径使用 `node:path` 与 `node:os`，兼容 Windows PowerShell、macOS 与 Linux，严禁硬编码个人盘符或本机用户目录进开源源码！
 
 ---
 
