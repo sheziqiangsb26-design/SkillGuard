@@ -101,8 +101,8 @@ SkillGuard 的安全检测、模型鉴伪与经验蒸馏体系并非拍脑袋拼
 
 ```bash
 # 1. 克隆并构建核心与本地看板（无需任何云端服务）
-git clone https://github.com/sheziqiangsb26-design/skillguard.git
-cd skillguard
+git clone https://github.com/sheziqiangsb26-design/SkillGuard.git
+cd SkillGuard
 npm ci && npm run build
 npm --prefix web ci && npm --prefix web run build
 

@@ -19,11 +19,11 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/sheziqiangsb26-design/skillguard.git"
+    "url": "https://github.com/sheziqiangsb26-design/SkillGuard.git"
   },
-  "homepage": "https://github.com/sheziqiangsb26-design/skillguard#readme",
+  "homepage": "https://github.com/sheziqiangsb26-design/SkillGuard#readme",
   "bugs": {
-    "url": "https://github.com/sheziqiangsb26-design/skillguard/issues"
+    "url": "https://github.com/sheziqiangsb26-design/SkillGuard/issues"
   },
   "engines": {
     "node": ">=22.13"

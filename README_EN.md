@@ -101,8 +101,8 @@ Every static rule group (R1–R10) and industry extension attaches `owaspRef` (O
 
 ```bash
 # 1. Clone and build locally (zero cloud backend needed)
-git clone https://github.com/sheziqiangsb26-design/skillguard.git
-cd skillguard
+git clone https://github.com/sheziqiangsb26-design/SkillGuard.git
+cd SkillGuard
 npm ci && npm run build
 npm --prefix web ci && npm --prefix web run build
 
