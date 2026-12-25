@@ -45,6 +45,7 @@ export interface ScanReport {
   tokenCost: number;
   origin?: SkillOrigin;
   hostLabel?: string;
+  outboundDomains?: string[];
 }
 
 export interface QuarantineItem {
@@ -107,7 +108,7 @@ export interface CanaryProbeDetail {
   probeId: string;
   name: string;
   passed: boolean;
-  score: number;
+  level?: 'L1' | 'L2' | 'L3';
   ttftMs: number;
   reason: string;
 }
@@ -117,8 +118,16 @@ export interface CanaryRunResult {
   runId: string;
   timestamp: string;
   modelLabel: string;
-  status: 'normal' | 'drift' | 'suspected_downgrade';
-  totalScore: number;
+  status: 'normal' | 'baseline_created' | 'verified' | 'drift' | 'suspected_downgrade';
+  tier?: 'Tier-A' | 'Tier-B' | 'Tier-C';
+  host?: string;
+  reasoningEffort?: string;
+  syntaxFingerprint?: {
+    quotes: 'none' | 'ascii' | 'unicode' | 'mixed';
+    fences: 'none' | 'backtick' | 'tilde' | 'mixed';
+    punctuation: 'none' | 'ascii' | 'unicode' | 'mixed';
+  };
+  knowledgeAnchors?: { window: string; outcome: 'recognized' | 'uncertain' | 'other' | 'missing' }[];
   avgTtftMs: number;
   tokensPerSec: number;
   coldTtftMs?: number;
@@ -128,8 +137,25 @@ export interface CanaryRunResult {
   responseModelChanged?: boolean;
   systemFingerprint?: string;
   fingerprintChanged?: boolean;
-  behaviorHash?: string;
   driftRate?: number;
+  sampleCount?: number;
+  validSampleCount?: number;
+  sampleCounts?: number[][];
+  sampleTokens?: number;
+  jsd?: number;
+  confidenceInterval?: [number, number];
+  pValue?: number;
+  cache?: {
+    status: 'hit' | 'miss' | 'unreported' | 'inconsistent';
+    coldInputTokens?: number;
+    warmInputTokens?: number;
+    coldCachedTokens?: number;
+    warmCachedTokens?: number;
+    warmTtftMs?: number;
+  };
+  reasoningTokens?: number;
+  thinkingSignature?: 'absent' | 'present' | 'invalid';
+  signals?: ('ability' | 'reasoning' | 'cache' | 'model' | 'system_fingerprint' | 'ttft' | 'tps' | 'sample_quality')[];
   summary: string;
   probeDetails: CanaryProbeDetail[];
   mode?: CanaryMode;

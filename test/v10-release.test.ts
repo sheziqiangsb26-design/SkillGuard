@@ -33,14 +33,14 @@ function put(path: string, text: string) {
   return path;
 }
 
-test('dual-layer skill bundle self-scans as excellent with zero hits and main file under 380 tokens', () => {
+test('dual-layer skill bundle self-scans as excellent with zero hits and main file under 350 tokens', () => {
   const skillDir = join(repo, 'skill');
   const main = readFileSync(join(skillDir, 'SKILL.md'), 'utf8');
   const playbooks = readFileSync(join(skillDir, 'references', 'playbooks.md'), 'utf8');
   assert.ok(playbooks.length > 0);
   assert.match(main, /references\/playbooks\.md/);
-  assert.match(main, /mode: "link"/);
-  assert.ok(estimateTokens(main) < 380, `Expected SKILL.md < 380 tokens, got ${estimateTokens(main)}`);
+  assert.match(playbooks, /mode: "link"/);
+  assert.ok(estimateTokens(main) < 350, `Expected SKILL.md < 350 tokens, got ${estimateTokens(main)}`);
   const report = scanSkillDir(skillDir);
   assert.equal(report.rating, 'excellent');
   assert.deepEqual(report.hits, []);

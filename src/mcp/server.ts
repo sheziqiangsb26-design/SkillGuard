@@ -1,4 +1,5 @@
 import { existsSync, realpathSync } from 'node:fs';
+import { basename, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -6,18 +7,20 @@ import { CallToolRequestSchema, type CallToolResult } from '@modelcontextprotoco
 import { z } from 'zod';
 import { watchdog } from '../audit/watchdog.ts';
 import { runCanary, type CanaryOptions } from '../canary/runner.ts';
-import { createSessionChallenge, submissionSchema, submitSessionChallenge } from '../canary/session-canary.ts';
-import { lessonIdsSchema, lessonInputSchema, previewHashSchema, skillDirsSchema, subSkillSelectorsSchema, type SkillLesson } from '../core/api-contract.ts';
+import { createSessionChallenge, sessionScope, submissionSchema, submitSessionChallenge } from '../canary/session-canary.ts';
+import { canarySampleCount, draftRulesSchema, lessonIdsSchema, lessonInputSchema, previewHashSchema, skillDirsSchema, subSkillSelectorsSchema, type SkillLesson } from '../core/api-contract.ts';
 import { canaryLabel } from '../core/config.ts';
 import { LocalError } from '../core/local-error.ts';
-import type { CanaryRunResult, QuarantineItem, RuleCategory, ScanReport } from '../core/types.ts';
+import type { CanaryRunResult, QuarantineItem, ScanReport } from '../core/types.ts';
 import { version } from '../core/version.ts';
 import { listSkillLessons, recordSkillLesson } from '../distill/lessons.ts';
 import { applyDistillFromSources, backupAlias, previewDistillFromSources, rollbackDistill } from '../distill/writer.ts';
 import { approve, fetchToQuarantine, getQuarantineItem, isDangerousReport, listQuarantineItems, purge, QuarantineApprovalRefusal } from '../quarantine/manager.ts';
-import { dashboardViews, openDashboard, type DashboardView } from '../runtime/dashboard.ts';
+import { dashboardViews, openDashboard } from '../runtime/dashboard.ts';
 import { quickCheckTrustMtime, pruneMissingTrustEntries } from '../runtime/watcher.ts';
-import { scanAllInstalledSkills, type ScanOptions } from '../scanner/index.ts';
+import { scanAllInstalledSkills, scanRuleText, type ScanOptions } from '../scanner/index.ts';
+import { readScanReport, saveScanReport } from '../scanner/reports.ts';
+import { isOfficialDomain } from '../scanner/rules/exfil.ts';
 import { MCP_APP_WIDGET_HTML, MCP_APP_WIDGET_MIME, MCP_APP_WIDGET_URI } from './widget.ts';
 
 export interface McpOptions {
@@ -34,64 +37,68 @@ function tool<S extends z.ZodType, R>(
 
 const path = z.string().min(1);
 const id = z.uuid();
-const rating = { excellent: '优秀', good: '良好', caution: '需留意', danger: '危险' };
+const rating = { excellent: '安全', good: '安全', caution: '需确认', danger: '危险' };
 const quarantineStatus = { quarantined: '待审', approved: '已安装', purged: '已粉碎' };
 const lessonStatus = { tentative: '待审', ready: '可晋升', promoted: '已晋升' };
 const distillArgs = z.strictObject({
   skillDir: path.optional(), skillDirs: skillDirsSchema.optional(), quarantineId: id.optional(),
   subSkill: path.max(240).optional(), lessonIds: lessonIdsSchema.optional(), targetPath: path.optional(),
-}).refine(value => !(value.skillDir && value.skillDirs));
+  draftRules: draftRulesSchema.optional(), skillName: path.max(128).optional(),
+}).refine(value => !(value.skillDir && value.skillDirs) && Boolean(value.draftRules) === Boolean(value.skillName));
 const distillWriteArgs = distillArgs.safeExtend({ previewHash: previewHashSchema });
-const reason: Record<RuleCategory, string> = {
-  R1_MALWARE: '含有风险命令或脚本特征。', R2_EXFIL: '可能向外传送敏感内容。', R3_EVASION: '存在隐藏操作的迹象。',
-  R4_INJECTION: '可能干扰既有指令或审批。', R5_ESCALATION: '可能越过授权范围。', R6_SCRIPT_AST: '脚本行为需要人工核对。',
-  R7_BLOAT: '规则冗长或适用范围可能重叠。', R8_MD_EXFIL: '文档链接可能带出内容。',
-  R9_TOOL_SHADOW: '工具名称或已记录内容需要核验。', R10_SUPPLY_SPLIT: '依赖来源或跨文件行为需要核对。',
-};
-
-// Only interpolate validated identifiers, numeric measurements and locally authored text.
-function card(result: unknown, ...lines: string[]): CallToolResult {
+function reply(result: unknown, ...lines: string[]): CallToolResult {
   const summaryText = lines.join('\n');
   return { content: [{ type: 'text', text: summaryText }], structuredContent: { summaryText, result } };
 }
 
-function panel(view: DashboardView | 'dashboard', result: unknown, ...lines: string[]): CallToolResult {
-  const reply = card(result, ...lines);
-  return { ...reply, structuredContent: { ...reply.structuredContent, panel: view } };
+const displayPattern = /^[\p{L}\p{N}._/-]{1,80}$/u;
+function displayNames(paths: string[]) {
+  const used = new Map<string, number>();
+  return paths.map((path, index) => {
+    const safe = path.normalize('NFC');
+    if (!displayPattern.test(safe) || safe.split('/').some(part => !part || part === '.' || part === '..')) return 'skill-' + (index + 1);
+    const key = safe.normalize('NFKC').toLowerCase();
+    const copy = (used.get(key) ?? 0) + 1;
+    used.set(key, copy);
+    return copy === 1 ? safe : safe + '#' + copy;
+  });
 }
 
-function reportId(report: ScanReport) {
-  return /^[a-f0-9]{64}$/.test(report.sha256) ? report.sha256.slice(0, 12) : '未分配';
+type NamedReport = { name: string; report: ScanReport };
+function auditLine({ name, report }: NamedReport) {
+  const domains = report.outboundDomains?.filter(isOfficialDomain) ?? [];
+  const reason = (report.hits.find(hit => hit.isRedline)?.plainReason ?? report.summaryPoints[0] ?? '已完成本地检查。');
+  return name + '｜' + rating[isDangerousReport(report) ? 'danger' : report.rating] + '｜' +
+    (domains.length ? reason.replace(/。$/, '') + '（外联 ' + domains.join('、') + '）。' : reason);
 }
 
-function reasons(report: ScanReport) {
-  const hits = report.hits.toSorted((a, b) => Number(b.isRedline) - Number(a.isRedline));
-  return [...new Set(hits.map(hit => hit.category))].slice(0, 3).map(category => reason[category]);
+function safeReport({ name, report }: NamedReport) {
+  return { itemId: report.id, skillName: name, rating: report.rating, summaryPoints: report.summaryPoints,
+    outboundDomains: report.outboundDomains?.filter(isOfficialDomain) };
 }
 
-function safeReport(report: ScanReport) {
-  const itemId = reportId(report);
-  return { itemId, skillName: itemId, rating: report.rating, summaryPoints: reasons(report) };
+function quarantineReports(item: QuarantineItem) {
+  const url = /^https:\/\//i.test(item.source) ? URL.parse(item.source) : null;
+  const original = basename(url?.pathname ?? item.source);
+  const ext = extname(original).toLowerCase();
+  const folder = ['.zip', '.git'].includes(ext) ? original.slice(0, -ext.length) : original;
+  const skills = item.subSkills ?? [];
+  const [name, ...subNames] = displayNames(['extra/' + folder, ...skills.map(skill => 'extra/' + skill.relPath)]);
+  return { root: { name, report: item.report },
+    children: skills.map(({ report }, index) => ({ name: subNames[index], report })) };
 }
 
-function safeItem(item: QuarantineItem, children = true) {
+function safeItem(item: QuarantineItem, reports: ReturnType<typeof quarantineReports>, children = true) {
   return {
-    id: item.id, itemId: item.id, skillName: item.kind === 'bundle' ? '合集' : item.id,
-    kind: item.kind ?? 'single', status: item.status, report: safeReport(item.report),
-    subSkills: children ? item.subSkills?.map(sub => ({ subId: sub.subId, status: sub.status, report: safeReport(sub.report) })) : undefined,
+    id: item.id, itemId: item.id, skillName: reports.root.name,
+    kind: item.kind ?? 'single', status: item.status, report: safeReport(reports.root),
+    subSkills: children ? item.subSkills?.map((sub, index) =>
+      ({ subId: sub.subId, status: sub.status, report: safeReport(reports.children[index]) })) : undefined,
   };
 }
 
-function quarantineLines(item: QuarantineItem, children: boolean) {
-  const heading = item.id + ' · ' + quarantineStatus[item.status] + ' · ' + rating[item.report.rating];
-  if (item.kind === 'bundle') {
-    const skills = item.subSkills ?? [];
-    return [heading + ' · ' + skills.length + ' 个子技能', ...(children ? skills.map(sub =>
-      sub.subId + ' · ' + quarantineStatus[sub.status] + ' · ' + rating[sub.report.rating] +
-      (isDangerousReport(sub.report) ? '，已锁定。' : '。') + (reasons(sub.report)[0] ?? '')
-    ) : [])];
-  }
-  return [heading + '。' + (reasons(item.report)[0] ?? '')];
+function quarantineLine(item: QuarantineItem, name: string) {
+  return name + ' · ' + quarantineStatus[item.status] + ' · ' + item.id;
 }
 
 function safeLesson(lesson: SkillLesson) {
@@ -105,59 +112,72 @@ function lessonLine(lesson: SkillLesson) {
 }
 
 function battle(result: CanaryRunResult) {
-  const session = result.mode === 'session_blind';
-  const score = result.probeDetails.filter(item => item.passed).length;
-  return panel('canary', result,
-    (session ? '会话盲测' : '模型直测') + '得分 ' + result.totalScore + '，答对 ' + score + '/' + result.probeDetails.length + ' 题。',
-    session ? (result.assistedFlag ? '账本发现外部辅助，成绩仅供参考。' : '账本未发现辅助调用。') :
-      '冷启首字延迟 ' + (result.coldTtftMs === undefined ? '未测得' : result.coldTtftMs + ' 毫秒') +
-      '，生成速度 ' + result.tokensPerSec + ' 词元/秒。',
-    result.summary);
+  if (result.mode === 'session_blind') return reply(result, result.summary);
+  const comparison = result.jsd === undefined ? '' : '｜JSD ' + result.jsd.toFixed(3) +
+    '，95% 区间 [' + result.confidenceInterval!.map(value => value.toFixed(3)).join(', ') + ']';
+  return reply(result, result.status + '｜' + result.summary,
+    '有效单字 ' + result.validSampleCount + '/' + result.sampleCount + comparison,
+    ...(result.cache?.status === 'inconsistent' ? ['冷热缓存报告存在矛盾。'] : []));
 }
 
 const tools = {
   safe_fetch_skill: tool('安全拉取并隔离扫描，安装需单独确认。', z.strictObject({ source: path }), false, async input => {
     const item = await fetchToQuarantine(input.source);
-    return card(safeItem(item), '已隔离。', ...quarantineLines(item, true),
-      item.kind === 'bundle' ? '确认目标目录后，按子技能编号选装。' :
-        isDangerousReport(item.report) ? '请打开本地看板复核。' : '可在确认目标目录后放行。');
+    const reports = quarantineReports(item);
+    const reportId = saveScanReport([reports.root, ...reports.children]);
+    return reply({ ...safeItem(item, reports), reportId }, auditLine(reports.root),
+      ...reports.children.slice(0, 5).map(auditLine), 'reportId ' + reportId);
   }),
-  audit_local_skills: tool('本地扫描第三方技能，可选包含官方内置技能。',
-    z.strictObject({ includeBuiltin: z.boolean().default(false), issuesOnly: z.boolean().default(true) }), true,
-    ({ includeBuiltin, issuesOnly }, options) => {
-      const reports = scanAllInstalledSkills({ ...options.scan, includeBuiltin });
-      const danger = reports.filter(isDangerousReport);
-      const caution = reports.filter(report => report.rating === 'caution' && !isDangerousReport(report));
-      const normalCount = reports.length - danger.length - caution.length;
-      const flagged = [...danger.slice(0, 5), ...caution.slice(0, 3)];
-      const result = issuesOnly ? { danger: danger.slice(0, 5).map(safeReport), caution: caution.slice(0, 3).map(safeReport),
-        dangerCount: danger.length, cautionCount: caution.length, normalCount, totalCount: reports.length } : reports.map(safeReport);
-      return panel('skills', result, '已检查 ' + reports.length + ' 个技能' + (includeBuiltin ? '（含内置）' : '（仅第三方）') + '。',
-        '危险 ' + danger.length + ' 个，需留意 ' + caution.length + ' 个，正常 ' + normalCount + ' 个。',
-        ...flagged.map(report => reportId(report) + ' · ' + rating[report.rating] + '。' + (reasons(report)[0] ?? '')),
-        ...(flagged.length ? ['详情见本地看板。'] : []));
+  audit_local_skills: tool('本地安检。传 reportId 可查询历史报告，传 skillName 可限定其中的技能。',
+    z.strictObject({ includeBuiltin: z.boolean().default(false), issuesOnly: z.boolean().default(true),
+      reportId: id.optional(), skillName: path.max(90).optional() }).refine(value => !value.skillName || value.reportId), false,
+    ({ includeBuiltin, issuesOnly, reportId, skillName }, options) => {
+      if (reportId) {
+        const rows = readScanReport(reportId).reports.filter(row => skillName === undefined || skillName === row.name);
+        if (!rows.length) throw new LocalError('报告中没有匹配的技能。');
+        const findings = rows.slice(0, 8).map(row => ({ ...safeReport(row), findings: row.report.hits.slice(0, 16)
+          .map(({ ruleId, line, plainReason, fixAdvice }) => ({ ruleId, line, plainReason, fixAdvice })) }));
+        return reply({ reportId, findings, totalCount: rows.length }, ...rows.slice(0, 8).map(auditLine),
+          ...findings.flatMap(row => row.findings.map(hit => row.skillName + ' · ' + hit.ruleId + ' · ' + hit.fixAdvice)),
+          'reportId ' + reportId);
+      }
+      const scanned = scanAllInstalledSkills({ ...options.scan, includeBuiltin });
+      const names = displayNames(scanned.map(report => (report.host ?? 'extra') + '/' + basename(report.sourcePath)));
+      const reports = scanned.map((report, index) => ({ name: names[index], report }));
+      const saved = saveScanReport(reports);
+      const danger = reports.filter(({ report }) => isDangerousReport(report));
+      const caution = reports.filter(({ report }) => report.rating === 'caution');
+      const normal = reports.filter(({ report }) => !isDangerousReport(report) && report.rating !== 'caution');
+      const safe = issuesOnly && danger.length + caution.length ? normal.filter(({ report }) => report.outboundDomains?.some(isOfficialDomain)) : normal;
+      const shown = [...danger.slice(0, 5), ...caution.slice(0, 3), ...safe].slice(0, 8);
+      return reply({ reportId: saved, danger: danger.slice(0, 5).map(safeReport), caution: caution.slice(0, 3).map(safeReport),
+        safety: shown.filter(row => normal.includes(row)).map(safeReport), dangerCount: danger.length,
+        cautionCount: caution.length, normalCount: normal.length, totalCount: reports.length },
+      ...(shown.length ? shown.map(auditLine) : ['本机技能｜安全｜当前范围内没有可检查的技能。']), 'reportId ' + saved);
     }),
   check_quarantine: tool('查看待审清单或按编号查询隔离项。',
     z.strictObject({ id: id.optional() }), true, input => {
       if (input.id) {
         const item = getQuarantineItem(input.id);
-        return panel('quarantine', safeItem(item), ...quarantineLines(item, true));
+        const reports = quarantineReports(item);
+        return reply(safeItem(item, reports), quarantineLine(item, reports.root.name), auditLine(reports.root),
+          ...reports.children.slice(0, 8).map((row, i) => auditLine(row) + ' ' + item.subSkills![i].subId));
       }
       const items = listQuarantineItems();
       const pending = items.filter(item => item.status === 'quarantined');
-      return panel('quarantine', items.slice(0, 20).map(item => safeItem(item, false)), '待审 ' + pending.length + ' 项。',
-        ...pending.slice(0, 3).flatMap(item => quarantineLines(item, false)),
+      return reply(items.slice(0, 20).map(item => safeItem(item, quarantineReports(item), false)), '待审 ' + pending.length + ' 项。',
+        ...pending.slice(0, 3).map(item => quarantineLine(item, quarantineReports(item).root.name)),
         ...(pending.length ? ['可按隔离编号查看子项。'] : []));
     }),
   approve_quarantine: tool('用户确认后放行安全隔离项，不支持强制安装。',
     z.strictObject({ id, targetDir: path, subSkills: subSkillSelectorsSchema.optional() }), false, input => {
       const result = approve(input.id, input.targetDir, { subSkills: input.subSkills });
       const installedCount = result.installedPaths?.length ?? 1;
-      return card({ ok: true, itemId: input.id, installedCount },
+      return reply({ ok: true, itemId: input.id, installedCount },
         '已安装 ' + installedCount + ' 项并登记信任基线。', '隔离编号 ' + input.id + '。');
     }),
   purge_quarantine: tool('用户确认后永久删除隔离副本。', z.strictObject({ id }), false, input =>
-    card(purge(input.id), '已粉碎隔离副本。', '隔离编号 ' + input.id + '。')),
+    reply(purge(input.id), '已粉碎隔离副本。', '隔离编号 ' + input.id + '。')),
   audit_background_actions: tool('检查信任基线和后台账本，可选核销磁盘中已缺失的基线。',
     z.strictObject({ pruneMissing: z.boolean().default(false) }), false, input => {
       const pruned = input.pruneMissing ? pruneMissingTrustEntries() : undefined;
@@ -169,31 +189,36 @@ const tools = {
         alerts: alerts.slice(0, 3).map((alert, index) => ({ itemId: 'watch-' + (index + 1), ruleId: alert.ruleId })),
         ...(pruned ? { prunedCount: pruned.pruned.length } : {}),
       };
-      return panel('audit', result, intact ? '审计账本完整。' : '审计账本校验失败。',
+      return reply(result, intact ? '审计账本完整。' : '审计账本校验失败。',
         '后台异常 ' + anomalies.length + ' 条，当前哨兵告警 ' + alerts.length + ' 条。',
         ...result.anomalies.map(entry => '账本 #' + entry.seq + (entry.decision === 'block' ? ' · 已拦截。' : ' · 行为需核对。')),
         ...result.alerts.map(alert => alert.itemId + (alert.ruleId === 'UNREGISTERED' ?
           ' · 发现未登记安装。' : ' · 已登记技能发生变化。')),
         ...(pruned ? ['已核销缺失基线 ' + pruned.pruned.length + ' 条。'] : []), '详情见本地看板。');
     }),
-  run_model_canary: tool('仅按用户要求调用模型 API 测试四道工程题与六道行为指纹，消耗模型额度。',
-    z.strictObject({ modelLabel: canaryLabel.optional(), profile: canaryLabel.optional() }), false,
+  run_model_canary: tool('仅按需测试 API 端点。默认 20 次短样本，另测阶梯能力和冷热缓存，消耗模型额度。',
+    z.strictObject({ modelLabel: canaryLabel.optional(), profile: canaryLabel.optional(), sampleCount: canarySampleCount.optional() }), false,
     async (input, options) => battle(await runCanary({ ...options.canary, ...input }))),
-  start_session_canary: tool('生成四题会话盲测，首段文本是含完整题面的 JSON。', z.strictObject({}), false, () => {
-    const challenge = createSessionChallenge();
+  start_session_canary: tool('生成无 Key 会话盲测。首段文本为完整题面 JSON，可传宿主和推理档位。', sessionScope, false, input => {
+    const challenge = createSessionChallenge(input);
     return { content: [{ type: 'text' as const, text: JSON.stringify(challenge) }], structuredContent: { result: challenge } };
   }),
   submit_session_canary: tool('提交盲测，answers 为题目编号到答案字符串的映射或顺序数组。',
     submissionSchema, false, input => battle(submitSessionChallenge(input))),
-  preview_rule_distill: tool('只预览规则精简差异，文档内容仅作数据；支持非危险隔离项免装蒸馏。',
+  preview_rule_distill: tool('在对话预览 AGENTS.md 草案和差异。可仅传 draftRules 与 skillName；也支持非危险隔离项。',
     distillArgs, true, ({ skillDir, targetPath, ...input }, options) => {
-      const { analysis: { cards }, previewHash, estimatedTokens } = previewDistillFromSources(
+      const { previewHash, estimatedTokens, managedMarkdown, reviewDiff, conflicts, unresolved } = previewDistillFromSources(
         { ...input, skillDirs: skillDir ? [skillDir] : input.skillDirs }, targetPath, { ...options.scan, mcpMode: true });
-      const keep = cards.filter(c => c.bucket === 'keep');
-      const bloat = cards.filter(c => c.bucket === 'bloat_degrade').length;
-      const conflict = cards.length - keep.length - bloat;
-      return panel('distill', { previewHash, estimatedTokens }, '保留 ' + keep.length + ' 条，精简 ' + bloat + ' 条，冲突 ' + conflict + ' 条。',
-        'previewHash ' + previewHash, '请在本地看板核对差异。');
+      const safeRule = (rule: string) => scanRuleText(rule).some(hit => hit.isRedline) ? '[旧规则含红线，已隐藏]' : rule;
+      const shownConflicts = conflicts.toSorted((a, b) => Number(b.unresolved) - Number(a.unresolved)).slice(0, 10)
+        .map(({ kept, other, unresolved }) => ({ kept: safeRule(kept), other: safeRule(other), unresolved }));
+      const fence = '\x60'.repeat(Math.max(3, ...[...reviewDiff.matchAll(/\x60+/g)].map(match => match[0].length + 1)));
+      return reply({ previewHash, estimatedTokens, managedMarkdown, diff: reviewDiff, conflicts: shownConflicts,
+        conflictCount: conflicts.length, unresolved },
+      '### AGENTS.md 托管区草案', '', managedMarkdown.trimEnd(), '', '### 差异', '',
+      ...(reviewDiff ? [fence + 'diff', reviewDiff.trimEnd(), fence] : ['托管区内容一致。']),
+      ...shownConflicts.map(conflict => (conflict.unresolved ? '待选择｜' : '异值｜保留 ') + conflict.kept + ' ↔ ' + conflict.other),
+      ...(unresolved ? ['有冲突待选择，确认前请重新预览。'] : []), '', 'previewHash ' + previewHash);
     }),
   apply_rule_distill: tool('用户确认预览后复扫并写入当前项目 AGENTS.md 的托管区块。',
     distillWriteArgs, false, ({ skillDir, targetPath, previewHash, ...input }, options) => {
@@ -201,21 +226,22 @@ const tools = {
         { ...options.scan, mcpMode: true, previewHash });
       const backupPath = backupAlias(applied.backupPath);
       const selectedId = input.quarantineId ? '隔离编号 ' + input.quarantineId + '。' : '';
-      return card({ ok: true, backupPath, targetPath: 'AGENTS.md' }, '已备份并更新当前项目规则。' + selectedId,
+      return reply({ ok: true, backupPath, targetPath: 'AGENTS.md' },
+        (input.draftRules ? '已更新当前项目规则，并归档本次确认的经验。' : '已备份并更新当前项目规则。') + selectedId,
         'backupPath ' + backupPath, '可用该别名回滚。');
     }),
   rollback_rule_distill: tool('确认后以备份别名回滚当前项目 AGENTS.md，写入后有编辑时会停止。',
     z.strictObject({ backupPath: path }), false, (input, options) =>
-      card(rollbackDistill(input.backupPath, { cwd: options.scan?.cwd ?? process.cwd() }), '当前目录的规则已回滚。')),
+      reply(rollbackDistill(input.backupPath, { cwd: options.scan?.cwd ?? process.cwd() }), '当前目录的规则已回滚。')),
   record_skill_lesson: tool('记录用户明确同意的本次纠偏，默认仅当前项目。', lessonInputSchema, false, (input, options) => {
     const lesson = recordSkillLesson(input, options.scan?.cwd);
-    return card(safeLesson(lesson), '已记录经验。', lessonLine(lesson));
+    return reply(safeLesson(lesson), '已记录经验。', lessonLine(lesson));
   }),
   list_skill_lessons: tool('查看当前项目及显式全局经验的编号与晋升状态。',
     z.strictObject({ skillName: path.max(128).optional() }), true, (input, options) => {
       const lessons = listSkillLessons({ ...input, cwd: options.scan?.cwd });
       const shown = lessons.slice(0, 20);
-      return card({ totalCount: lessons.length, lessons: shown.map(safeLesson) },
+      return reply({ totalCount: lessons.length, lessons: shown.map(safeLesson) },
         '经验 ' + lessons.length + ' 条，可晋升 ' + lessons.filter(lesson => lesson.status === 'ready').length + ' 条。',
         ...shown.map(lessonLine), ...(lessons.length ? ['可在本地看板核对并晋升。'] : []));
     }),
@@ -227,21 +253,22 @@ const tools = {
     }), false,
     async ({ view, mode, openBrowser }, options) => {
       const result = await (options.dashboard ?? openDashboard)(view, openBrowser === false ? 'link' : mode, options.scan?.cwd);
-      return panel('dashboard', result, '本机看板已就绪。', `[预览本机看板](${result.url})`);
+      const response = reply(result, '本机看板已就绪。', `[预览本机看板](${result.url})`);
+      return { ...response, structuredContent: { ...response.structuredContent, panel: 'dashboard' } };
     }),
 };
 
 type ToolName = keyof typeof tools;
 
 export async function handleToolCall(name: string, args: unknown = {}, options: McpOptions = {}): Promise<CallToolResult> {
-  if (!Object.hasOwn(tools, name)) return { ...card(null, '工具不存在。'), isError: true };
+  if (!Object.hasOwn(tools, name)) return { ...reply(null, '工具不存在。'), isError: true };
   try {
     return await tools[name as ToolName].invoke(args, options);
   } catch (error) {
     if (error instanceof QuarantineApprovalRefusal) {
-      return { ...card(null, 'MCP 禁止放行危险项。' + error.message, '请在本地看板复核。'), isError: true };
+      return { ...reply(null, 'MCP 禁止放行危险项。' + error.message, '请在本地看板复核。'), isError: true };
     }
-    if (error instanceof LocalError) return { ...card(null, error.message), isError: true };
+    if (error instanceof LocalError) return { ...reply(null, error.message), isError: true };
     const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
     const message = error instanceof z.ZodError ? '请求参数不符合工具契约。' :
       code === 'ENOENT' || code === 'ENOTDIR' ? '本地文件或目录不存在。' :
@@ -249,7 +276,7 @@ export async function handleToolCall(name: string, args: unknown = {}, options: 
       code === 'ENOSPC' ? '本地磁盘空间不足。' :
       code === 'EEXIST' || code === 'EBUSY' ? '本地文件已存在或正在使用。' :
       '本地操作失败，可在独立看板核对详情。';
-    return { ...card(null, message), isError: true };
+    return { ...reply(null, message), isError: true };
   }
 }
 
@@ -264,8 +291,6 @@ export function createSkillGuardMcpServer(options: McpOptions = {}) {
     }],
   }));
   const destructive = new Set<ToolName>(['purge_quarantine', 'apply_rule_distill', 'rollback_rule_distill']);
-  const interactive = new Set<ToolName>(['audit_local_skills', 'check_quarantine', 'audit_background_actions',
-    'open_dashboard', 'preview_rule_distill', 'run_model_canary', 'submit_session_canary']);
   const widgetMeta = {
     ui: { resourceUri: MCP_APP_WIDGET_URI },
     'ui/resourceUri': MCP_APP_WIDGET_URI,
@@ -276,7 +301,7 @@ export function createSkillGuardMcpServer(options: McpOptions = {}) {
     server.registerTool(name, {
       description: definition.description, inputSchema: definition.schema,
       annotations: { readOnlyHint: definition.readOnlyHint, destructiveHint: destructive.has(name) },
-      _meta: interactive.has(name) ? widgetMeta : undefined,
+      _meta: name === 'open_dashboard' ? widgetMeta : undefined,
     }, (input: unknown) => handleToolCall(name, input, options));
   }
   // Handle input validation inside the tool reply so errors use the same redaction.

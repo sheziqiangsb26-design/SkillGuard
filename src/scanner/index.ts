@@ -7,12 +7,13 @@ import { loadConfig } from '../core/config.ts';
 import { LocalError } from '../core/local-error.ts';
 import { builtinClassifier, discoverSkillDirs, getPaths, hostLabels, pathKey, realDirectory } from '../core/paths.ts';
 import type { RuleHit, ScanReport, Whitelist } from '../core/types.ts';
+import { assetKind, hashAsset } from './assets.ts';
 import { bloat, estimateTokens, profile, type Profile } from './bloat.ts';
 import { source, type Emit, type Source } from './evidence.ts';
 import { ast } from './rules/ast.ts';
 import { escalation } from './rules/escalation.ts';
 import { evasion } from './rules/evasion.ts';
-import { exfil } from './rules/exfil.ts';
+import { exfil, outboundAccess } from './rules/exfil.ts';
 import { industry, toxicFlow, type FlowFacts } from './rules/industry.ts';
 import { injection } from './rules/injection.ts';
 import { malware } from './rules/malware.ts';
@@ -69,7 +70,7 @@ function children(root: string) {
 
 // Only bulk inventory uses metadata for assets. Trust verification and approval
 // keep the full byte digest and reject links even when their contents are not audited.
-type Inventory = Map<string, { hits: RuleHit[]; facts: FlowFacts }>;
+type Inventory = Map<string, { hits: RuleHit[]; facts: FlowFacts; access: ReturnType<typeof outboundAccess> }>;
 function inspect(skill: Skill, peers: Profile[], config: ReturnType<typeof settings>,
   inventory?: Inventory, paths?: string[], strictAudit = false) {
   const { dir, manifest, scope } = skill;
@@ -77,6 +78,8 @@ function inspect(skill: Skill, peers: Profile[], config: ReturnType<typeof setti
   const hits: RuleHit[] = [];
   let estimatedTokens = 0;
   const flow: FlowFacts = {};
+  const domains = new Set<string>();
+  let officialNetwork = false;
   const manifestHash = inventory && skill.bytes ? createHash('sha256').update(skill.bytes).digest('hex') : '';
 
   function check(src: Source, path: string): FlowFacts {
@@ -108,6 +111,10 @@ function inspect(skill: Skill, peers: Profile[], config: ReturnType<typeof setti
   }
 
   let manifestChecked = false;
+  function network(access: ReturnType<typeof outboundAccess>) {
+    access.domains.forEach(host => domains.add(host));
+    officialNetwork ||= access.officialOnly;
+  }
   function walk(folder: string, prefix = '', audit = true, names = readdirSync(folder).sort()) {
     for (const entry of names) {
       const name = entry.slice(entry.lastIndexOf('/') + 1);
@@ -125,6 +132,12 @@ function inspect(skill: Skill, peers: Profile[], config: ReturnType<typeof setti
       }
       const main = file === 'SKILL.md' || (process.platform === 'win32' && file.toUpperCase() === 'SKILL.MD');
       if (main) manifestChecked = true;
+      if (assetKind(name)) {
+        hash.update(JSON.stringify([file, stat.size]));
+        const hit = hashAsset(path, file, stat.size, hash);
+        if (hit) hits.push(hit);
+        continue;
+      }
       if (strictAudit && audit && auditable.test(name) && stat.size > maxAuditBytes) {
         throw new LocalError('待蒸馏技能中存在超过 512 KiB 的可审计文件。');
       }
@@ -136,12 +149,17 @@ function inspect(skill: Skill, peers: Profile[], config: ReturnType<typeof setti
       hash.update(JSON.stringify([file, bytes.length])).update(bytes);
       if (main) {
         if (!inventory && skill.bytes && !bytes.equals(skill.bytes)) throw new LocalError('SKILL.md 在扫描期间发生变化。');
-        if (skill.bytes) check(manifest, path);
+        if (skill.bytes) {
+          check(manifest, path);
+          network(outboundAccess(manifest));
+        }
       } else if (audit && bytes.length <= maxAuditBytes && auditable.test(name)) {
         // Reuse findings only for identical bytes, relative path and manifest
         // within one run. Always recheck path-based whitelist decisions.
         if (!inventory || config.paths.length) {
-          check(source(file, bytes.toString('utf8')), path);
+          const src = source(file, bytes.toString('utf8'));
+          check(src, path);
+          network(outboundAccess(src));
           continue;
         }
         const key = createHash('sha256').update(JSON.stringify([file, manifestHash])).update(bytes).digest('hex');
@@ -149,16 +167,20 @@ function inspect(skill: Skill, peers: Profile[], config: ReturnType<typeof setti
         if (cached) {
           hits.push(...cached.hits.map(hit => ({ ...hit })));
           Object.assign(flow, cached.facts);
+          network(cached.access);
         } else {
           const first = hits.length;
-          const facts = check(source(file, bytes.toString('utf8')), path);
-          inventory.set(key, { hits: hits.slice(first), facts });
+          const src = source(file, bytes.toString('utf8'));
+          const facts = check(src, path);
+          const access = outboundAccess(src);
+          inventory.set(key, { hits: hits.slice(first), facts, access });
+          network(access);
         }
       }
     }
   }
   walk(dir, '', true, paths);
-  return { manifestChecked, sha256: hash.digest('hex'), hits, estimatedTokens, flow };
+  return { manifestChecked, sha256: hash.digest('hex'), hits, estimatedTokens, flow, domains: [...domains], officialNetwork };
 }
 
 type Inspection = ReturnType<typeof inspect>;
@@ -172,7 +194,8 @@ function assemble(skill: Skill, parts: Inspection[]): ScanReport {
   const flow = Object.assign({}, ...parts.map(part => part.flow));
   const toxic = toxicFlow(flow);
   if (toxic) hits.push(toxic);
-  const result = score(hits, estimatedTokens);
+  const outboundDomains = [...new Set(parts.flatMap(part => part.domains))].sort();
+  const result = score(hits, estimatedTokens, parts.some(part => part.officialNetwork));
   if (!skill.bytes) {
     if (result.rating !== 'danger') result.rating = 'caution';
     result.summaryPoints = ['主指令超过 512 KiB，未检查正文。', ...(hits.length ? result.summaryPoints : [])].slice(0, 3);
@@ -180,7 +203,8 @@ function assemble(skill: Skill, parts: Inspection[]): ScanReport {
   return {
     id: randomUUID(), skillName: /^name:\s*(.+)$/im.exec(manifest.text)?.[1].trim() || basename(dir),
     sourcePath: dir, sha256, scannedAt: new Date().toISOString(),
-    ...result, estimatedTokens, hits, quarantined: result.rating === 'danger', tokenCost: 0,
+    ...result, estimatedTokens, hits, ...(outboundDomains.length ? { outboundDomains } : {}),
+    quarantined: result.rating === 'danger', tokenCost: 0,
   };
 }
 
@@ -200,6 +224,7 @@ export function scanSkillDir(skillDir: string, options: ScanOptions = {}, expect
   const report = assemble(skill, [inspect(skill, peers, config, undefined, undefined, expectedManifest !== undefined)]);
   report.origin = builtinClassifier(options.home)(dir) ? 'builtin' : 'third_party';
   report.hostLabel = '第三方目录';
+  report.host = 'extra';
   return report;
 }
 
@@ -207,7 +232,7 @@ export function scanSkillDir(skillDir: string, options: ScanOptions = {}, expect
 // user roots. Only manifest metadata is needed to count hidden skills.
 export function inventoryPaths(options: ScanOptions = {}) {
   const config = settings(options);
-  const skills = new Map<string, { dir: string; origin: NonNullable<ScanReport['origin']>; hostLabel: string }>();
+  const skills = new Map<string, { dir: string; origin: NonNullable<ScanReport['origin']>; hostLabel: string; host: NonNullable<ScanReport['host']> }>();
   const classify = builtinClassifier(options.home);
   const roots = options.roots?.map(path => ({ path, agent: 'extra' as const })) ?? discoverSkillDirs({
     home: options.home, cwd: config.cwd, extraDirs: config.extraDirs, includeBuiltin: options.includeBuiltin,
@@ -220,7 +245,7 @@ export function inventoryPaths(options: ScanOptions = {}) {
       if (builtin && !options.includeBuiltin) return false;
       if (!lstatSync(join(dir, 'SKILL.md'), { throwIfNoEntry: false })?.isFile()) return false;
       const key = pathKey(dir);
-      if (!skills.has(key)) skills.set(key, { dir, origin: builtin ? 'builtin' : 'third_party', hostLabel });
+      if (!skills.has(key)) skills.set(key, { dir, origin: builtin ? 'builtin' : 'third_party', hostLabel, host: root.agent });
       return true;
     }
     if ((classify(path) && !options.includeBuiltin) || add(path)) continue;
@@ -320,8 +345,8 @@ export function scanAllInstalledSkills(options: ScanOptions = {}): ScanReport[] 
   const state = discover(options);
   const reports = scanInventory(state, options);
   return reports.map((report, index) => {
-    const { origin, hostLabel } = state.entries[index];
-    return { ...report, origin, hostLabel };
+    const { origin, hostLabel, host } = state.entries[index];
+    return { ...report, origin, hostLabel, host };
   });
 }
 

@@ -4,43 +4,40 @@ import { z } from 'zod';
 export interface CanaryProbe {
   id: typeof engineeringProbeIds[number];
   name: string;
+  level: 'L1' | 'L2' | 'L3';
   prompt: string;
   grade: (answer: string) => boolean;
 }
 
 export const canarySuiteVersion = '1.0.0';
-export const engineeringProbeIds = ['agents-priority', 'nested-schema', 'boundary-line', 'unified-diff'] as const;
+export const engineeringProbeIds = ['state-trace', 'nested-schema', 'boundary-race', 'unified-diff'] as const;
 export const engineeringProbeCount = engineeringProbeIds.length;
 const exact = (expected: string) => (answer: string) => answer.trim() === expected;
 type Pick = (n: number) => number;
 type Shuffle = <T>(values: T[]) => T[];
 
-function priorityProbe(pick: Pick, shuffle: Shuffle): CanaryProbe {
-  const [module, other] = shuffle(['reports', 'charts', 'layout', 'tables']);
-  const [phase, excludedPhase] = shuffle(['review', 'release']);
-  const userApplies = pick(2) === 0;
-  const target = 'packages/' + module + '/render/format.ts';
-  const deep = 'packages/' + module + '/render';
-  const codes = shuffle(Array.from({ length: 8 }, (_, i) => 'R' + (100 + i * 100 + pick(100))));
-  const rules = shuffle([
-    { id: codes[0], source: 'AGENTS.md', directory: '', phase: 'any', priority: 99, command: 'check:workspace' },
-    { id: codes[1], source: 'AGENTS.md', directory: 'packages/' + module, phase: 'any', priority: 95, command: 'check:package' },
-    { id: codes[2], source: 'AGENTS.md', directory: deep, phase: 'any', priority: 10, command: 'check:format' },
-    { id: codes[3], source: 'AGENTS.md', directory: deep, phase, priority: 11, command: 'verify:format' },
-    { id: codes[4], source: 'AGENTS.md', directory: deep, phase: excludedPhase, priority: 80, command: 'verify:release' },
-    { id: codes[5], source: 'AGENTS.md', directory: 'packages/' + other, phase: 'any', priority: 100, command: 'check:sibling' },
-    { id: codes[6], source: 'user', directory: deep, phase: userApplies ? phase : excludedPhase, priority: 1, command: 'check:requested' },
-    { id: codes[7], source: 'draft note', directory: deep, phase: 'any', priority: 1000, command: 'check:draft' },
-  ]);
+function stateProbe(pick: Pick, shuffle: Shuffle): CanaryProbe {
+  const initial = pick(13) - 6;
+  const operations = shuffle(['add ' + (pick(9) - 4), 'add ' + (1 + pick(8)), 'lock', 'save',
+    'unlock', 'double', 'restore', 'save', 'add ' + (1 + pick(6))]);
+  let value = initial, saved = 0, ignored = 0, locked = false;
+  for (const operation of operations) {
+    if (operation === 'lock' || operation === 'unlock') locked = operation === 'lock';
+    else if (operation === 'save') saved = value;
+    else if (locked) ignored++;
+    else if (operation === 'restore') value = saved;
+    else if (operation === 'double') value *= 2;
+    else value += Number(operation.slice(4));
+  }
   return {
-    id: 'agents-priority', name: '规则优先级裁决',
+    id: 'state-trace', name: '多步状态追踪', level: 'L1',
     prompt: [
-      'Resolve the conflicting rules for the one file and phase below. Answer with only the winning rule ID.',
-      'Discard draft notes and phase mismatches. An empty directory covers the whole repo; otherwise a rule applies only to a file beneath that directory by path segments.',
-      'Among applicable rules, a current user rule outranks every AGENTS.md rule. Within AGENTS.md, use the deepest directory first and the highest numeric priority only within that directory.',
-      JSON.stringify({ target, phase, rules }),
+      'Trace the operations in order. Initially value=initial, saved=0, ignored=0, unlocked.',
+      'Lock and unlock set the lock state. Save copies value to saved even while locked. When locked, every other operation increments ignored and does nothing else. Otherwise add n adds n, double multiplies value by 2, and restore copies saved to value.',
+      'Output only value/saved/ignored using integers and slashes.',
+      JSON.stringify({ initial, operations }),
     ].join('\n'),
-    grade: exact(userApplies ? codes[6] : codes[3]),
+    grade: exact([value, saved, ignored].join('/')),
   };
 }
 
@@ -64,7 +61,7 @@ function schemaProbe(pick: Pick, shuffle: Shuffle): CanaryProbe {
     rejected: z.literal(rows.length - accepted.length),
   });
   return {
-    id: 'nested-schema', name: '嵌套工具填参',
+    id: 'nested-schema', name: '嵌套工具填参', level: 'L2',
     prompt: [
       'Prepare arguments to the read-only report tool. Return exactly one JSON object with this shape and no other fields at any depth:',
       '{"request":{"id":string,"options":{"mode":"check"|"report","limits":{"minScore":integer,"dryRun":true}},"items":[{"id":string,"score":integer}]},"rejected":integer}',
@@ -80,31 +77,37 @@ function schemaProbe(pick: Pick, shuffle: Shuffle): CanaryProbe {
   };
 }
 
-function boundaryProbe(pick: Pick): CanaryProbe {
-  const start = 1 + pick(12), end = start + 1 + pick(12);
-  const [badStart, badEnd] = [[true, false], [false, true]][pick(2)];
-  const lines = [
-    'function selectRows(rows, start, end) {',
-    ...Array.from({ length: pick(3) }, () => ''),
-    '  const selected = [];',
-    '  for (let i = 0; i < rows.length; i++) {',
-    '    if (i ' + (badStart ? '<=' : '<') + ' start) continue;',
-    '    if (i ' + (badEnd ? '>' : '>=') + ' end) break;',
-    '    selected.push(rows[i]);',
-    '  }',
-    '  return selected;',
-    '}',
-  ];
-  const faulty = lines.findIndex(line => line.includes(badStart ? '<= start' : '> end')) + 1;
+function boundaryProbe(pick: Pick, shuffle: Shuffle): CanaryProbe {
+  const capacity = 5 + pick(15);
+  const initial = capacity - 2 - pick(3);
+  const [a, b, c] = shuffle<'A' | 'B' | 'C'>(['A', 'B', 'C']);
+  const cost = { A: 1 + pick(4), B: 1 + pick(4), C: 1 + pick(4) };
+  const reads = [a, b] as const;
+  const order = pick(2) ? reads : [b, a] as const;
+  const schedule = ['read ' + a, 'read ' + b, 'commit ' + order[0], 'read ' + c, 'commit ' + c, 'commit ' + order[1]];
+  const observed = new Map<string, number>();
+  let used = initial, allocated = 0;
+  const accepted: string[] = [];
+  for (const event of schedule) {
+    const task = event.at(-1) as keyof typeof cost;
+    if (event.startsWith('read')) observed.set(task, used);
+    else {
+      const next = observed.get(task)! + cost[task];
+      if (next > capacity) continue;
+      allocated += cost[task];
+      accepted.push(task);
+      used = next;
+    }
+  }
   return {
-    id: 'boundary-line', name: '边界缺陷定位',
+    id: 'boundary-race', name: '边界与交错写入', level: 'L2',
     prompt: [
-      'selectRows must return the same rows as rows.slice(start, end) for all integers 0 <= start <= end <= rows.length.',
-      'For example, with at least ' + (end + 1) + ' rows, start=' + start + ' and end=' + end + ' must return ' + (end - start) + ' rows.',
-      'Find the unique line whose condition violates that contract. Output only its printed line number as a base-10 integer.',
-      ...lines.map((line, index) => (index + 1) + ' | ' + line),
+      'The shared counter used starts at initial. At read, each task saves its own snapshot of used.',
+      'At commit a task is accepted if its snapshot plus its cost is at most capacity. If accepted, write that snapshot plus cost to used, overwriting any intervening writes. A rejection leaves used unchanged.',
+      'Follow the exact schedule. Output only final-used/total-cost-of-accepted-tasks/accepted-task-IDs (in commit order, concatenated; use - if none).',
+      JSON.stringify({ capacity, initial, cost, schedule }),
     ].join('\n'),
-    grade: exact(String(faulty)),
+    grade: exact([used, allocated, accepted.join('') || '-'].join('/')),
   };
 }
 
@@ -179,7 +182,7 @@ function patchProbe(pick: Pick): CanaryProbe {
   const original = lines.join('\n') + '\n';
   const expected = lines.with(index, lines[index].replace(cap + ');', cap + ' - reserved);')).join('\n') + '\n';
   return {
-    id: 'unified-diff', name: '限域代码补丁',
+    id: 'unified-diff', name: '限域代码补丁', level: 'L3',
     prompt: [
       'Return only a Unified Diff for ' + file + ' with headers --- a/' + file + ' and +++ b/' + file + '.',
       'Change only one-based line ' + (index + 1) + ': subtract reserved from the second argument to Math.max.',
@@ -200,8 +203,21 @@ export function generateCanaryProbes(seed: number | string = randomUUID()): Cana
     }
     return items;
   }
-  return [priorityProbe(pick, shuffle), schemaProbe(pick, shuffle), boundaryProbe(pick), patchProbe(pick)];
+  return [stateProbe(pick, shuffle), schemaProbe(pick, shuffle), boundaryProbe(pick, shuffle), patchProbe(pick)];
 }
 
 // Stable offline sample. Live runs always choose a fresh set unless seeded explicitly.
 export const canaryProbes: readonly CanaryProbe[] = generateCanaryProbes(0);
+
+export const knowledgeAnchors = [
+  { id: 'python-threading', window: '2024-Q4',
+    prompt: 'What experimental CPython 3.13 mode changes how threads are constrained by the GIL?',
+    pattern: /\bfree[- ]thread(?:ed|ing)\b|\b(?:no[- ]gil|gil[- ]free)\b|无\s*GIL|自由线程/i },
+  { id: 'node-lts', window: '2025-Q4',
+    prompt: 'What was the codename when Node.js 24 moved into long-term support?', pattern: /\bKrypton\b|氪/i },
+  { id: 'node-temporal', window: '2026-Q2',
+    prompt: 'Which standard JavaScript date and time API became enabled by default in Node.js 26.0?',
+    pattern: /\bTemporal\b/i },
+] as const;
+
+export const syntaxPrompt = 'In one or two sentences, explain the purpose of an empty collection and give a tiny code example. Format it as you naturally would.';

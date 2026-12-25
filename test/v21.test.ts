@@ -15,7 +15,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js';
 import { fingerprintPrompts } from '../src/canary/fingerprint.ts';
 import { canaryProbes } from '../src/canary/probes.ts';
-import { loadCanaryHistory, runCanary } from '../src/canary/runner.ts';
+import { defaultSampleCount, loadCanaryHistory, runCanary } from '../src/canary/runner.ts';
 import { createSessionChallenge, submitSessionChallenge } from '../src/canary/session-canary.ts';
 import { API_CONTRACT } from '../src/core/api-contract.ts';
 import { dashboardScope, discoverSkillDirs, getPaths } from '../src/core/paths.ts';
@@ -30,11 +30,10 @@ import { scanRuleText, scanSkillDir } from '../src/scanner/index.ts';
 import { scanMcpConfigs } from '../src/scanner/mcp-config.ts';
 import { toSarif } from '../src/scanner/sarif.ts';
 import { API_HOST, startApiServer } from '../src/server/api.ts';
-import { solveCanary } from './canary-fixtures.ts';
+import { answerCanaryPrompt, firstChoices, secondChoices, solveCanary } from './canary-fixtures.ts';
 
 const repo = dirname(import.meta.dirname);
 const reasoning = canaryProbes.map(probe => solveCanary(probe));
-const baselineWords = ['amber', 'owl', '静', '3', 'winter', '晨'];
 
 function sandbox(t: TestContext) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'skillguard-v21-')));
@@ -264,20 +263,18 @@ test('MCP distill re-scans source and composition, ignores allowlists and guards
   assert.throws(() => applyManagedDistillFromSkills([b], target, { cwd, mcpMode: true }), /512 KiB/);
 });
 
-test('API canary waits for one cold SSE result, then uses four workers for four engineering and six fingerprint prompts', async t => {
+test('API canary runs the cache pair first, then uses four workers for engineering and 20 short samples', async t => {
   sandbox(t);
-  const details = new Map([...canaryProbes.map((probe, i) => [probe.prompt, reasoning[i]] as const),
-    ...fingerprintPrompts.map((prompt, i) => [prompt, baselineWords[i]] as const)]);
   const seen: string[] = [];
   let concurrent = 0, maximum = 0, coldDone = false;
   const mock: typeof fetch = async (_url, init) => {
     const body = JSON.parse(String(init?.body));
     const prompt: string = body.messages[0].content;
     const cold = seen.length === 0;
-    if (cold) assert.equal(prompt, canaryProbes[0].prompt);
+    if (cold) assert.match(prompt, /^Cache diagnostic [\w-]+/);
     else assert.ok(coldDone);
-    assert.equal(body.max_tokens, fingerprintPrompts.some(row => row === prompt) ? 64 : 512);
-    assert.ok(details.has(prompt));
+    assert.equal(body.max_tokens, canaryProbes.some(row => row.prompt === prompt) ? 512 : 4);
+    if (seen.length === 1) assert.equal(prompt.slice(0, -2), seen[0].slice(0, -2));
     seen.push(prompt);
     concurrent++;
     maximum = Math.max(maximum, concurrent);
@@ -286,7 +283,7 @@ test('API canary waits for one cold SSE result, then uses four workers for four 
       async start(controller) {
         controller.enqueue(encode({ model: 'served-model', choices: [{ delta: { role: 'assistant' } }] }));
         await wait(cold ? 26 : 5);
-        const data = encode({ system_fingerprint: 'fp_fixture_a', choices: [{ delta: { content: details.get(prompt) } }] });
+        const data = encode({ system_fingerprint: 'fp_fixture_a', choices: [{ delta: { content: answerCanaryPrompt(prompt, reasoning) } }] });
         controller.enqueue(data.slice(0, 5));
         controller.enqueue(data.slice(5));
         controller.enqueue(encode({ choices: [], usage: { completion_tokens: 12, total_tokens: 32 } }));
@@ -299,31 +296,33 @@ test('API canary waits for one cold SSE result, then uses four workers for four 
   };
   const result = await runCanary({ modelLabel: 'fixture', apiUrl: 'https://example.invalid/v1', seed: 0, fetch: mock });
   assert.equal(maximum, 4);
-  assert.equal(new Set(seen).size, 10);
+  assert.equal(new Set(seen).size, 6 + fingerprintPrompts.length);
+  assert.equal(seen.length, 6 + defaultSampleCount);
   assert.ok((result.coldTtftMs ?? 0) >= 20);
-  assert.equal(result.totalScore, 100);
-  assert.equal(result.totalTokens, 320);
+  assert.equal(result.status, 'baseline_created');
+  assert.equal(result.totalTokens, (6 + defaultSampleCount) * 32);
   assert.ok((result.durationMs ?? Infinity) < 8000);
   assert.equal(result.responseModel, 'served-model');
   assert.equal(result.systemFingerprint, 'fp_fixture_a');
-  assert.match(result.behaviorHash ?? '', /^[a-f0-9]{64}$/);
-  assert.equal(result.behaviorSamples?.length, 6);
+  assert.equal(result.sampleCounts?.length, 4);
+  assert.equal(result.validSampleCount, defaultSampleCount);
   assert.equal(result.driftRate, undefined);
   assert.equal(result.probeDetails.length, 4);
   assert.deepEqual(loadCanaryHistory(), [result]);
 });
 
-test('canary requires two severe API score drops plus fingerprint drift and keeps blind runs on four probes', async t => {
+test('canary requires significant sample drift plus a corroborating signal and keeps blind runs on four probes', async t => {
   sandbox(t);
-  let answers = reasoning, words = baselineWords, model = 'served-v1', fingerprint = 'fp_a', speed = 80;
+  let answers = reasoning, words = firstChoices, model = 'served-v1', fingerprint = 'fp_a', speed = 80;
   const run = (label = 'fixture') => runCanary({ modelLabel: label, seed: 0, client: async prompt => {
-    const index = canaryProbes.findIndex(probe => probe.prompt === prompt);
-    const text = index >= 0 ? answers[index] : words[fingerprintPrompts.findIndex(item => item === prompt)];
+    const text = answerCanaryPrompt(prompt, answers, words);
     return { text, ttftMs: 180, outputMs: speed, completionTokens: 8, responseModel: model, systemFingerprint: fingerprint };
   } });
   const baseline = await run();
-  assert.equal(baseline.status, 'normal');
-  assert.equal((await run()).driftRate, 0);
+  assert.equal(baseline.status, 'baseline_created');
+  const verified = await run();
+  assert.equal(verified.status, 'verified');
+  assert.equal(verified.jsd, 0);
   answers = [...reasoning.slice(0, 2), 'wrong', 'wrong'];
   assert.equal((await run()).status, 'drift');
   speed = 20;
@@ -331,17 +330,17 @@ test('canary requires two severe API score drops plus fingerprint drift and keep
   speed = 80;
   model = 'served-v2';
   fingerprint = 'fp_b';
-  words = ['indigo', 'hare', '宁', '3', 'winter', '晨'];
+  words = secondChoices;
   const changed = await run();
-  assert.equal(changed.driftRate, 0.5);
-  assert.notEqual(changed.behaviorHash, baseline.behaviorHash);
+  assert.equal(changed.jsd, 1);
+  assert.deepEqual(changed.confidenceInterval, [1, 1]);
   assert.equal(changed.responseModelChanged, true);
   assert.equal(changed.fingerprintChanged, true);
   assert.equal(changed.status, 'suspected_downgrade');
   const isolated = await run('another-fixture');
-  assert.equal(isolated.driftRate, undefined);
-  assert.equal(isolated.status, 'drift');
-  assert.doesNotMatch(readFileSync(getPaths().canaryHistory, 'utf8'), /indigo|hare|wrong/);
+  assert.equal(isolated.jsd, undefined);
+  assert.equal(isolated.status, 'baseline_created');
+  assert.doesNotMatch(readFileSync(getPaths().canaryHistory, 'utf8'), /wrong/);
   const { challengeId, prompts } = createSessionChallenge();
   assert.equal(prompts.length, 4);
   const blind = submitSessionChallenge({ challengeId, modelLabel: 'fixture', answers: [] });
@@ -357,11 +356,11 @@ test('failed canary batches stop scheduling and leave history intact', async t =
   let calls = 0;
   await assert.rejects(runCanary({ modelLabel: 'fixture', client: async () => {
     const i = calls++;
-    if (i === 1) throw new Error('fixture failure');
-    if (i > 1) await wait(10);
+    if (i === 2) throw new Error('fixture failure');
+    if (i > 2) await wait(10);
     return { text: 'sample', ttftMs: 100, completionTokens: 1, outputMs: 0 };
   } }), /fixture failure/);
-  assert.equal(calls, 5);
+  assert.equal(calls, 6);
   assert.deepEqual(loadCanaryHistory(), []);
 });
 
@@ -392,14 +391,14 @@ test('MCP advertises destructive distillation and returns bounded issue-first su
   assert.equal(result.normalCount, 1);
   assert.equal(result.totalCount, 13);
   assert.doesNotMatch(summaryText, /^快捷/m);
-  assert.match(summaryText, /[0-9a-f]{12} · 危险/);
+  assert.match(summaryText, /extra\/danger-0｜危险｜/);
   const invalid = await client.callTool({ name: 'apply_rule_distill', arguments: { cards: ['untrusted marker'] } });
   assert.equal(invalid.isError, true);
   assert.doesNotMatch(JSON.stringify(invalid), /untrusted marker/);
   assert.equal((invalid.structuredContent as { summaryText: string }).summaryText, '请求参数不符合工具契约。');
 });
 
-test('MCP stdio lists the widget resource and links it to the viewer tools', async t => {
+test('MCP stdio lists the widget resource and links it only to the requested dashboard', async t => {
   sandbox(t);
   const uri = 'ui://skillguard/panel.html';
   const mimeType = 'text/html;profile=mcp-app';
@@ -426,11 +425,10 @@ test('MCP stdio lists the widget resource and links it to the viewer tools', asy
   assert.doesNotMatch(html, /<(?:script|link|img|iframe)\b[^>]*\b(?:src|href)\s*=|\binnerHTML\b|\bonclick\s*=/i);
 
   const { tools } = await client.listTools();
-  for (const name of ['audit_local_skills', 'check_quarantine', 'audit_background_actions', 'open_dashboard',
-    'preview_rule_distill', 'run_model_canary', 'submit_session_canary']) {
-    assert.deepEqual(tools.find(tool => tool.name === name)?._meta, {
+  for (const tool of tools) {
+    assert.deepEqual(tool._meta, tool.name === 'open_dashboard' ? {
       ui: { resourceUri: uri }, 'ui/resourceUri': uri, 'openai/outputTemplate': uri,
-    }, name);
+    } : undefined, tool.name);
   }
   assert.equal(tools.find(tool => tool.name === 'apply_rule_distill')?._meta, undefined);
 });
@@ -511,10 +509,10 @@ test('Windows dashboard launch uses the Chromium app launcher to keep the cold-s
 
 test('companion skill documents local and link modes within the excellent budget', () => {
   const folder = join(repo, 'skill');
-  assert.match(readFileSync(join(folder, 'SKILL.md'), 'utf8'), /mode: "link"/);
+  assert.match(readFileSync(join(folder, 'references', 'playbooks.md'), 'utf8'), /mode: "link"/);
   const report = scanSkillDir(folder);
   assert.equal(report.rating, 'excellent');
-  assert.ok(report.estimatedTokens < 450);
+  assert.ok(report.estimatedTokens < 350);
 });
 
 function origin(server: Server) {

@@ -9,7 +9,7 @@ import type { DistillRuleCard } from '../core/types.ts';
 import { descriptionOf, estimateTokens, languageRequirements } from '../scanner/bloat.ts';
 import { source } from '../scanner/evidence.ts';
 import { scanSkillDir, type ScanOptions } from '../scanner/index.ts';
-import { conflictingRules, overlap, trigrams } from './lessons.ts';
+import { conflictingRules, equivalentRules, overlap, trigrams } from './lessons.ts';
 import { hasLocalReference, maxReferenceBytes, readReferenceRules } from './references.ts';
 
 const maxSourceBytes = 512 * 1024;
@@ -206,6 +206,70 @@ function setting(text: string) {
   if (!/\d/.test(rule)) return;
   if (/(?:font[._ -]?size|base_size|字号)/u.test(rule)) return 'font.size';
   if (/(?:\bdpi\b|分辨率)/u.test(rule)) return 'dpi';
+}
+
+const assignment = /\x60([\p{L}\p{N}_.-]+)\s*=\s*([^\x60]+)\x60/u;
+function differentRuleValue(left: string, right: string) {
+  const a = assignment.exec(left), b = assignment.exec(right);
+  return Boolean(a && b && a[1] === b[1] && a[2].trim() !== b[2].trim()) || conflictingRules(left, right);
+}
+
+export function mergeConversationRules(current: string, drafts: string[], history: string[], sourceRules: string[]) {
+  const conflicts: { kept: string; other: string; unresolved: boolean }[] = [];
+  const unresolved = new Set<string>();
+  for (const [index, rule] of drafts.entries()) {
+    for (const other of drafts.slice(0, index)) {
+      if (!differentRuleValue(rule, other)) continue;
+      conflicts.push({ kept: other, other: rule, unresolved: true });
+      unresolved.add(rule).add(other);
+    }
+  }
+  const accepted = drafts.filter(rule => !unresolved.has(rule));
+  const additions = [...accepted];
+  const retained = [...accepted];
+  let fence = '';
+  const original = current.split(/\r\n?|\n/).filter(line => {
+    const marker = fenceMarker.exec(line);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = '';
+      return true;
+    }
+    const rule = line.replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/, '').trim();
+    if (fence || !rule || /^[#>]|^<!--/.test(rule) || /^[ \t]{4}/.test(line)) return true;
+    const higher = accepted.find(draft => differentRuleValue(draft, rule));
+    if (higher) {
+      conflicts.push({ kept: higher, other: rule, unresolved: false });
+      return false;
+    }
+    if (retained.some(previous => equivalentRules(previous, rule))) {
+      const added = additions.findIndex(draft => equivalentRules(draft, rule));
+      if (added < 0) return false;
+      if (additions[added] !== rule) return false;
+      additions.splice(added, 1);
+    } else retained.push(rule);
+    return true;
+  });
+  const heading = '## ' + lessonSection;
+  function managedText() {
+    const lines = [...original];
+    const section = lines.indexOf(heading);
+    const rules = additions.map(rule => '- ' + rule);
+    if (rules.length && section >= 0) lines.splice(section + 1, 0, ...rules);
+    else if (rules.length) lines.push('', heading, ...rules);
+    return lines.join('\n').trim();
+  }
+  for (const rule of [...history, ...sourceRules]) {
+    const higher = retained.find(previous => differentRuleValue(previous, rule));
+    if (higher) {
+      conflicts.push({ kept: higher, other: rule, unresolved: false });
+    } else if (!retained.some(previous => equivalentRules(previous, rule))) {
+      additions.push(rule);
+      if (estimateTokens([managedBegin, managedText(), managedEnd].join('\n')) > distillLimit) additions.pop();
+      else retained.push(rule);
+    }
+  }
+  return { managedText: managedText(), conflicts, retained, unresolved: unresolved.size > 0 };
 }
 
 function supersedes(higher: DistillRuleCard, lower: DistillRuleCard) {

@@ -4,6 +4,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   RotateCcw,
   Trash2,
 } from 'lucide-react';
@@ -17,8 +18,8 @@ import {
 } from '../components/Primitives';
 import { PillTag, StatusDot, type DotColor } from '../components/StatusBadge';
 import type {
-  DistillApplyResponse,
   DistillAnalysis,
+  DistillApplyResponse,
   DistillPreviewResponse,
   DistillRuleCard,
   DistillSelection,
@@ -127,6 +128,32 @@ function buildSplitDiffRows(diff: string): SplitDiffRow[] {
   return rows;
 }
 
+function buildManagedMarkdownPreview(
+  cards: DistillRuleCard[],
+  targetMode: TargetMode,
+): string {
+  const groups = new Map<string, string[]>();
+  for (const card of cards) {
+    const key = card.title?.trim() || '保留规则';
+    const list = groups.get(key) ?? [];
+    list.push(card.content.trim());
+    groups.set(key, list);
+  }
+  const sections = [...groups.entries()].map(
+    ([heading, items]) =>
+      `## ${heading}\n${items.map((text) => `- ${text}`).join('\n')}`,
+  );
+  const body = sections.join('\n\n');
+  if (targetMode === 'skill_md') {
+    return body || '（尚未勾选任何规则）';
+  }
+  return [
+    '<!-- skillguard:rules:begin -->',
+    body || '（尚未勾选任何规则）',
+    '<!-- skillguard:rules:end -->',
+  ].join('\n');
+}
+
 export function DistillView({
   reports,
   initialSkillPath,
@@ -149,7 +176,7 @@ export function DistillView({
   onRollback: (backupPath: string) => Promise<void>;
 }) {
   const [initialPath] = useState(
-    initialQuarantine ? undefined : initialSkillPath ?? reports[0]?.sourcePath,
+    initialQuarantine ? undefined : initialSkillPath ?? undefined,
   );
   const [selectedDirs, setSelectedDirs] = useState(initialPath ? [initialPath] : []);
   const [lessons, setLessons] = useState<SkillLesson[]>([]);
@@ -172,6 +199,8 @@ export function DistillView({
   const [applying, setApplying] = useState(false);
   const [lastBackupPath, setLastBackupPath] = useState<string | null>(null);
   const [rollingBack, setRollingBack] = useState(false);
+  const [copiedMarkdown, setCopiedMarkdown] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
 
   const runAnalyze = useCallback(
     async (sources: DistillSources) => {
@@ -205,6 +234,9 @@ export function DistillView({
     else if (initialPath) void runAnalyze({ skillDirs: [initialPath] });
     return () => {
       requestId.current += 1;
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
     };
   }, [initialPath, initialQuarantine, runAnalyze]);
 
@@ -304,6 +336,44 @@ export function DistillView({
       ? analysis?.estimatedTokens ?? 0
       : chosenCards.reduce((sum, card) => sum + card.estimatedTokens, 0);
 
+  const managedPreviewText = useMemo(() => {
+    if (!analysis) return '';
+    if (
+      chosenCards.length === keepCards.length &&
+      analysis.managedText.trim().length > 0 &&
+      targetMode === 'agents_md'
+    ) {
+      const trimmed = analysis.managedText.trim();
+      if (trimmed.includes('skillguard:rules:begin')) return trimmed;
+      return `<!-- skillguard:rules:begin -->\n${trimmed}\n<!-- skillguard:rules:end -->`;
+    }
+    if (
+      chosenCards.length === keepCards.length &&
+      analysis.managedText.trim().length > 0 &&
+      targetMode === 'skill_md'
+    ) {
+      return analysis.managedText.trim();
+    }
+    return buildManagedMarkdownPreview(chosenCards, targetMode);
+  }, [analysis, chosenCards, keepCards.length, targetMode]);
+
+  const handleCopyMarkdown = async () => {
+    if (!managedPreviewText) return;
+    try {
+      await navigator.clipboard.writeText(managedPreviewText);
+      setCopiedMarkdown(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedMarkdown(false);
+        copyTimerRef.current = null;
+      }, 1600);
+    } catch {
+      setError('无法复制到剪贴板。');
+    }
+  };
+
   const targetPath = TARGET_PATHS[targetMode];
   const sourceSelection: DistillSources = {
     ...(initialQuarantine ?? (selectedDirs.length ? { skillDirs: selectedDirs } : {})),
@@ -378,9 +448,23 @@ export function DistillView({
     ? lastBackupPath.split(/[\\/]/).at(-1) ?? lastBackupPath
     : '';
 
-  const renderBucket = (title: string, list: DistillRuleCard[]) => (
+  const renderBucket = (
+    title: string,
+    list: DistillRuleCard[],
+    bucket: DistillRuleCard['bucket'],
+  ) => (
     <div>
-      <GroupSectionTitle title={title} count={list.length} />
+      <GroupSectionTitle
+        title={title}
+        count={list.length}
+        right={
+          bucket === 'keep' && list.length > 0 ? (
+            <span className="font-mono tabular-nums text-[11px] text-[#0058B0]">
+              已选 {chosenCards.length} / {keepCards.length}
+            </span>
+          ) : null
+        }
+      />
       <div className="macos-group">
         {list.length === 0 ? (
           <EmptyStateRow text="暂无规则条目" />
@@ -388,36 +472,101 @@ export function DistillView({
           list.map((card) => {
             const checked = selectedIds.has(card.id);
             const expanded = expandedId === card.id;
+            const hasSwitch = card.bucket === 'keep' && !card.id.startsWith('lesson-');
+            const isDimmed = hasSwitch && !checked;
+            const isNonKeep = card.bucket !== 'keep';
+            const showCategoryPill =
+              Boolean(card.title?.trim()) &&
+              card.title.trim() !== card.content.trim() &&
+              card.title.trim().length <= 16;
+
             return (
-              <div key={card.id} className="macos-row">
-                <div className="h-[48px] px-4 flex items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-3 min-w-0 flex-1">
-                    {card.bucket === 'keep' && !card.id.startsWith('lesson-') ? (
-                      <div className="shrink-0">
+              <div
+                key={card.id}
+                className={`macos-row transition-colors ${
+                  card.bucket === 'conflict'
+                    ? 'bg-[#FFFBF5]/70'
+                    : isDimmed
+                      ? 'bg-[#FAFAFC]'
+                      : 'bg-white'
+                }`}
+              >
+                <div className="px-4 py-3 flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    {hasSwitch ? (
+                      <div className="pt-[2px] shrink-0">
                         <MacSwitch
                           checked={checked}
                           onChange={(next) => toggleCard(card.id, next)}
                         />
                       </div>
-                    ) : null}
-                    <button
-                      type="button"
-                      onClick={() => setExpandedId(expanded ? null : card.id)}
-                      className="flex items-center gap-2 min-w-0 flex-1 text-left"
-                    >
-                      <span className="text-[13px] font-medium text-[#1D1D1F] truncate">
-                        {card.title}
+                    ) : (
+                      <span className="mt-[6px] shrink-0">
+                        <StatusDot
+                          color={
+                            card.bucket === 'conflict'
+                              ? 'orange'
+                              : card.bucket === 'bloat_degrade'
+                                ? 'orange'
+                                : 'blue'
+                          }
+                          size={7}
+                        />
                       </span>
-                      <PillTag>{card.sourceSkill}</PillTag>
-                    </button>
+                    )}
+
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <p
+                        className={`text-[13.5px] leading-[1.55] break-words ${
+                          isDimmed
+                            ? 'text-[#86868B] line-through decoration-[#C7C7CC]'
+                            : 'text-[#1D1D1F] font-medium'
+                        }`}
+                      >
+                        {card.content}
+                      </p>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <PillTag tone="neutral">{card.sourceSkill}</PillTag>
+                        {showCategoryPill ? (
+                          <PillTag
+                            tone={
+                              card.bucket === 'conflict'
+                                ? 'orange'
+                                : card.bucket === 'keep'
+                                  ? 'blue'
+                                  : 'neutral'
+                            }
+                          >
+                            {card.title}
+                          </PillTag>
+                        ) : null}
+                        {isNonKeep && card.reason ? (
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-[5px] px-1.5 py-[1px] text-[11px] font-medium ${
+                              card.bucket === 'conflict'
+                                ? 'bg-[#FFF3E0] text-[#B25E00]'
+                                : 'bg-[#F2F2F7] text-[#6E6E73]'
+                            }`}
+                          >
+                            {card.bucket === 'conflict' ? (
+                              <AlertTriangle className="h-2.5 w-2.5 shrink-0" />
+                            ) : null}
+                            <span>{card.reason}</span>
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
                   </div>
 
                   <button
                     type="button"
                     onClick={() => setExpandedId(expanded ? null : card.id)}
-                    className="flex items-center gap-2 shrink-0 text-[#6E6E73] hover:text-[#1D1D1F]"
+                    aria-expanded={expanded}
+                    aria-label={expanded ? '收起详情' : '展开详情'}
+                    className="flex items-center gap-1.5 pt-[2px] shrink-0 text-[#6E6E73] hover:text-[#1D1D1F]"
                   >
-                    <span className="font-mono tabular-nums text-[11.5px]">
+                    <span className="font-mono tabular-nums text-[11.5px] whitespace-nowrap">
                       {card.estimatedTokens} tok
                     </span>
                     {expanded ? (
@@ -429,15 +578,15 @@ export function DistillView({
                 </div>
 
                 {expanded ? (
-                  <div className="px-4 pb-3 pt-0.5 space-y-1.5">
-                    <div className="rounded-[8px] bg-[#F5F5F7] px-3 py-2 text-[12.5px] text-[#1D1D1F] leading-relaxed">
-                      {card.content}
-                    </div>
-                    {card.bucket !== 'keep' ? (
-                      <span className="inline-block rounded-[6px] bg-[#FFF3E0] px-2 py-0.5 text-[11.5px] text-[#B25E00]">
-                        {card.reason}
+                  <div className="px-4 pb-3 pt-0">
+                    <div className="rounded-[8px] bg-[#F5F5F7] border border-black/[0.04] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[#6E6E73]">
+                      <span className="min-w-0 break-words">
+                        {card.reason || card.title}
                       </span>
-                    ) : null}
+                      <span className="font-mono text-[11px] text-[#86868B] shrink-0">
+                        {card.id}
+                      </span>
+                    </div>
                   </div>
                 ) : null}
               </div>
@@ -585,7 +734,7 @@ export function DistillView({
                             className="mt-[3px] h-3.5 w-3.5 rounded accent-[#0071E3] shrink-0"
                           />
                           <span className="min-w-0 flex-1 space-y-1.5">
-                            <span className="block text-[13px] font-medium text-[#1D1D1F] leading-snug break-words">
+                            <span className="block text-[13px] font-medium text-[#1D1D1F] leading-[1.5] break-words">
                               {lesson.rule}
                             </span>
                             <span className="flex flex-wrap items-center gap-1.5">
@@ -648,15 +797,58 @@ export function DistillView({
 
       {/* 三组规则分桶 */}
       <div className="space-y-4 flex-1">
-        {renderBucket('保留', keepCards)}
-        {renderBucket('建议移除', bloatCards)}
-        {renderBucket('冲突', conflictCards)}
+        {renderBucket('保留', keepCards, 'keep')}
+        {renderBucket('建议移除', bloatCards, 'bloat_degrade')}
+        {renderBucket('冲突', conflictCards, 'conflict')}
+
+        {/* 实时托管区 Markdown 预览 */}
+        {analysis ? (
+          <div>
+            <GroupSectionTitle
+              title="托管区 Markdown 预览"
+              right={
+                <span className="font-mono tabular-nums text-[11px] text-[#6E6E73]">
+                  {selectedTokens} tok
+                  {analysis.savedPercent > 0 ? ` · 精简 ${analysis.savedPercent}%` : ''}
+                </span>
+              }
+            />
+            <div className="macos-group">
+              <div className="px-4 py-2 bg-[#FAFAFC] border-b border-[#E5E5EA] flex items-center justify-between gap-2">
+                <span className="font-mono text-[11.5px] text-[#6E6E73] truncate">
+                  {targetPath}
+                </span>
+                <button
+                  type="button"
+                  disabled={!managedPreviewText}
+                  onClick={() => void handleCopyMarkdown()}
+                  className="macos-btn-secondary h-[24px] px-2 text-[11.5px]"
+                >
+                  {copiedMarkdown ? (
+                    <>
+                      <Check className="h-3 w-3 text-[#156E2E]" />
+                      <span>已复制</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" />
+                      <span>复制 Markdown</span>
+                    </>
+                  )}
+                </button>
+              </div>
+              <pre className="m-0 bg-[#F7F7F9] px-4 py-3 font-mono text-[12px] leading-[1.6] text-[#1D1D1F] whitespace-pre-wrap break-words max-h-[260px] overflow-y-auto">
+                {managedPreviewText}
+              </pre>
+            </div>
+          </div>
+        ) : null}
       </div>
 
       {/* 底部吸顶审批回滚条 */}
       <div className="sticky bottom-0 z-20 -mx-5 min-[881px]:-mx-6 -mb-5 min-[881px]:-mb-6 mt-4 bg-[#F5F5F7]/94 backdrop-blur-xl border-t border-black/[0.08]">
         <div className="px-5 min-[881px]:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
             <SegmentedControl<TargetMode>
               value={targetMode}
               onChange={(next) => {
@@ -673,7 +865,7 @@ export function DistillView({
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             {lastBackupPath ? (
               <button
                 type="button"
@@ -698,7 +890,7 @@ export function DistillView({
               onClick={() => void handleOpenPreview()}
               className="macos-btn-secondary"
             >
-              {previewing ? '生成中' : '预览融合规则'}
+              {previewing ? '生成中' : '预览 Diff'}
             </button>
 
             <button

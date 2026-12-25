@@ -277,12 +277,12 @@ test('real writes, concealed changes, environment exports and tool interception 
   }
 });
 
-test('bulk inventory hashes resource names and sizes, not contents, and skips links and dependency trees', t => {
+test('bulk inventory hashes opaque resource names and sizes, and skips links and dependency trees', t => {
   const root = isolate(t);
   const dir = specimen(root);
   const icons = join(dir, 'icons');
   mkdirSync(icons);
-  for (let i = 0; i < 1000; i++) writeFileSync(join(icons, i + '.svg'), 'history -c');
+  for (let i = 0; i < 1000; i++) writeFileSync(join(icons, i + '.dat'), 'history -c');
   for (const name of ['node_modules', '.git', '__pycache__', '.venv', 'venv', 'dist', 'build', '.next', '.cache']) {
     mkdirSync(join(dir, name));
     writeFileSync(join(dir, name, 'helper.js'), 'history -c');
@@ -291,13 +291,13 @@ test('bulk inventory hashes resource names and sizes, not contents, and skips li
   const scan = () => scanAllInstalledSkills({ roots: [dir], cwd: root })[0];
   const initial = scan();
   assert.deepEqual(initial.hits, []);
-  const icon = join(icons, '0.svg');
+  const icon = join(icons, '0.dat');
   writeFileSync(icon, '0'.repeat(10));
   assert.equal(scan().sha256, initial.sha256);
   writeFileSync(icon, 'x');
   const resized = scan().sha256;
   assert.notEqual(resized, initial.sha256);
-  renameSync(icon, join(icons, 'changed.svg'));
+  renameSync(icon, join(icons, 'changed.dat'));
   assert.notEqual(scan().sha256, resized);
   assert.throws(() => scanSkillDir(dir, { cwd: root }), /Unsupported link/);
 });

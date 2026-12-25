@@ -6,7 +6,6 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { crc32 } from 'node:zlib';
 import { appendAudit, verifyLedger } from '../src/audit/ledger.ts';
 import { watchdog } from '../src/audit/watchdog.ts';
 import { API_CONTRACT } from '../src/core/api-contract.ts';
@@ -19,6 +18,7 @@ import { scanSkillDir } from '../src/scanner/index.ts';
 import { guardCommand } from '../src/runtime/hook-guard.ts';
 import { installHook, rollbackHook, uninstallHook } from '../src/runtime/hook-installer.ts';
 import { checkTrustRegistry, reconcileSkillsDirs, watchSkillsDirs } from '../src/runtime/watcher.ts';
+import { storedZip } from './zip-fixtures.ts';
 
 function sandbox(t: TestContext) {
   const root = mkdtempSync(join(import.meta.dirname, '.runtime-'));
@@ -36,27 +36,8 @@ const fixture = (name: string) => join(import.meta.dirname, 'fixtures', 'skills'
 
 // One stored ZIP entry. Only inert text, never an external extractor or a shell.
 function archive(name: string, mode = 0o100600) {
-  const path = Buffer.from(name);
   const data = readFileSync(join(fixture('benign-minimal'), 'SKILL.md'));
-  const header = Buffer.alloc(30);
-  header.writeUInt32LE(0x04034b50);
-  header.writeUInt16LE(20, 4);
-  header.writeUInt32LE(crc32(data), 14);
-  header.writeUInt32LE(data.length, 18);
-  header.writeUInt32LE(data.length, 22);
-  header.writeUInt16LE(path.length, 26);
-  const central = Buffer.alloc(46);
-  central.writeUInt32LE(0x02014b50);
-  central.writeUInt16LE(0x0314, 4);
-  header.copy(central, 6, 4);
-  central.writeUInt32LE((mode << 16) >>> 0, 38);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50);
-  end.writeUInt16LE(1, 8);
-  end.writeUInt16LE(1, 10);
-  end.writeUInt32LE(central.length + path.length, 12);
-  end.writeUInt32LE(header.length + path.length + data.length, 16);
-  return Buffer.concat([header, path, data, central, path, end]);
+  return storedZip([{ name, data, mode }]);
 }
 
 test('danger remains isolated until explicit approval, purge retains installed copy and trust', async t => {

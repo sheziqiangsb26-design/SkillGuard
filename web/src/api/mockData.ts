@@ -564,15 +564,15 @@ export const INITIAL_MOCK_PROFILES: CanaryProfile[] = [
 
 export function buildEngineeringProbes(correct: number, blind = false): CanaryProbeDetail[] {
   const templates = [
-    ['agents-priority', '规则优先级裁决'],
-    ['nested-schema', '嵌套工具填参'],
-    ['boundary-line', '边界缺陷定位'],
-    ['unified-diff', '限域代码补丁'],
-  ];
-  return templates.map(([probeId, name], index) => {
+    ['state-trace', '多步状态追踪', 'L1'],
+    ['nested-schema', '嵌套工具填参', 'L2'],
+    ['boundary-race', '边界与交错写入', 'L2'],
+    ['unified-diff', '限域代码补丁', 'L3'],
+  ] as const;
+  return templates.map(([probeId, name, level], index) => {
     const passed = index < correct;
     return {
-      probeId, name, passed, score: passed ? 1 : 0,
+      probeId, name, level, passed,
       ttftMs: blind ? 0 : 560 + index * 45 + (passed ? 0 : 280),
       reason: passed ? '符合题目要求。' : '答案或格式与预期不符。',
     };
@@ -587,17 +587,16 @@ export const INITIAL_MOCK_CANARY_HISTORY: CanaryRunResult[] = [
     profileName: 'GPT-5.4 主力',
     mode: 'api',
     suiteVersion: '1.0.0',
-    status: 'normal',
-    totalScore: 100,
+    status: 'verified',
     avgTtftMs: 640,
     coldTtftMs: 685,
     tokensPerSec: 74.2,
-    behaviorHash: 'a9'.repeat(32),
-    driftRate: 0,
+    sampleCount: 20, validSampleCount: 20, jsd: 0.08, confidenceInterval: [0.02, 0.21], pValue: 0.47,
+    cache: { status: 'hit', coldCachedTokens: 0, warmCachedTokens: 1152, warmTtftMs: 204 },
     responseModel: 'gpt-5.4',
     systemFingerprint: 'fp_mock',
     fingerprintChanged: false,
-    summary: 'PASS · 四道工程题全部通过。',
+    summary: '本次样本与本机基准一致。',
     probeDetails: buildEngineeringProbes(4),
   },
   {
@@ -608,14 +607,14 @@ export const INITIAL_MOCK_CANARY_HISTORY: CanaryRunResult[] = [
     mode: 'api',
     suiteVersion: '1.0.0',
     status: 'suspected_downgrade',
-    totalScore: 50,
     avgTtftMs: 590,
     coldTtftMs: 615,
     tokensPerSec: 86.5,
-    behaviorHash: 'b7'.repeat(32),
-    driftRate: 1 / 3,
+    sampleCount: 20, validSampleCount: 19, jsd: 0.61, confidenceInterval: [0.42, 0.76], pValue: 0.012,
+    cache: { status: 'inconsistent', coldCachedTokens: 4096, warmCachedTokens: 4096, warmTtftMs: 601 },
+    signals: ['ability', 'cache'],
     responseModel: 'gemini-3.1-pro',
-    summary: 'DOWNGRADED · 工程题连续两次低于同版正常基线至少两题，且指纹有变化。',
+    summary: '单字分布显著偏离基准，冷热缓存报告也存在矛盾。',
     probeDetails: buildEngineeringProbes(2),
   },
   {
@@ -627,10 +626,16 @@ export const INITIAL_MOCK_CANARY_HISTORY: CanaryRunResult[] = [
     suiteVersion: '1.0.0',
     assistedFlag: false,
     status: 'drift',
-    totalScore: 75,
+    tier: 'Tier-B',
+    host: 'codex',
+    reasoningEffort: 'high',
+    driftRate: 1 / 3,
+    syntaxFingerprint: { quotes: 'ascii', fences: 'backtick', punctuation: 'mixed' },
+    knowledgeAnchors: [{ window: '2024-Q4', outcome: 'recognized' }, { window: '2025-Q4', outcome: 'recognized' },
+      { window: '2026-Q2', outcome: 'uncertain' }],
     avgTtftMs: 0,
     tokensPerSec: 0,
-    summary: 'DRIFT · 长会话退化，建议新开窗口。',
+    summary: 'Tier-B 轻微退化。宿主提示词会影响表现，结论无法确认具体小版本。',
     probeDetails: buildEngineeringProbes(3, true),
   },
 ];

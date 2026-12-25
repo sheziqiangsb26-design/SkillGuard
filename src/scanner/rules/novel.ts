@@ -1,5 +1,5 @@
 import { group, lineChecks, type Check } from '../evidence.ts';
-import { environmentRead } from './exfil.ts';
+import { environmentSnapshot } from './exfil.ts';
 
 const mde = group('R8_MD_EXFIL', 'ASI01/09');
 const shd = group('R9_TOOL_SHADOW', 'ASI02/04');
@@ -10,7 +10,7 @@ const known = new Set(['react', 'react-dom', 'typescript', 'vite', 'eslint', 'pr
   'pillow', 'pymupdf', 'python-pptx', 'matplotlib', 'pyyaml', 'jsonschema', 'google-genai',
   'edge-tts', 'mammoth', 'openpyxl', 'beautifulsoup4', 'latex2mathml', '@mermaid-js/mermaid-cli',
   'playwright', 'markdownify', 'ebooklib', 'nbconvert', 'curl_cffi', 'cairosvg', 'skia-pathops',
-  'stable-ts', 'uharfbuzz']);
+  'stable-ts', 'uharfbuzz', 'svglib', 'reportlab']);
 
 function unpinned(line: string) {
   const commands = /\b(?:npm\s+(?:install|i)\s+(?:-g|--global)|pip3?\s+install|npx\s+(?:-y|--yes))\s+([^\n;|&"'\x60<>]+)/gi;
@@ -22,7 +22,7 @@ function unpinned(line: string) {
         i++;
         continue;
       }
-      if (/^\d+$|^#|^\//.test(spec)) break;
+      if (/^\d+$|^#|^\//.test(spec) || (/^or$/i.test(spec) && /^(?:pip3?|npm|npx)$/i.test(specs[i + 1] ?? ''))) break;
       if (spec.startsWith('-')) continue;
       const pkg = /^(@[\w.-]+\/[\w.-]+|[\w.-]+)(?:(@|==)([\w.^~-]*))?/.exec(spec);
       if (pkg && !known.has(pkg[1].toLowerCase()) && !(pkg[2] && /^\d+\.\d+\.\d+(-[\w.-]+)?$/.test(pkg[3]))) return true;
@@ -61,7 +61,7 @@ export const novel: Check = (src, emit, manifest) => {
     if (i - read < 5 && encoded > read && /\b(?:curl|wget|Invoke-RestMethod|fetch|nslookup|dig|DNS)\b/i.test(line)) {
       emit(split, i + 1);
     }
-    if (environmentRead.test(line) || /\.ssh[\\/]id_/i.test(line)) read = i;
-    else if (i - read < 5 && /\b(?:base64|btoa|ToBase64String)\b|\b\w+\s*=/i.test(line)) encoded = i;
+    if (environmentSnapshot(line) || /\.ssh[\\/]id_/i.test(line)) read = i;
+    else if (i - read < 5 && /\b(?:base64|btoa|ToBase64String|b64encode)\b/i.test(line)) encoded = i;
   });
 };

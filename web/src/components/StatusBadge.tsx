@@ -73,6 +73,9 @@ export function severityToDot(severity: Severity): DotColor {
 
 export function canaryStatusToDot(status: CanaryRunResult['status']): DotColor {
   switch (status) {
+    case 'baseline_created':
+      return 'blue';
+    case 'verified':
     case 'normal':
       return 'green';
     case 'drift':
@@ -84,12 +87,16 @@ export function canaryStatusToDot(status: CanaryRunResult['status']): DotColor {
 
 export function canaryStatusToLabel(status: CanaryRunResult['status']): string {
   switch (status) {
+    case 'baseline_created':
+      return '已建立基准';
+    case 'verified':
+      return '与基准一致';
     case 'normal':
-      return 'PASS';
+      return '能力稳定';
     case 'drift':
-      return 'DRIFT';
+      return '有波动';
     case 'suspected_downgrade':
-      return 'DOWNGRADED';
+      return '疑似降级';
   }
 }
 

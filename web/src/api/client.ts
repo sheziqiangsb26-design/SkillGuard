@@ -395,7 +395,7 @@ export const apiClient = {
     });
   },
 
-  runCanary(options: { modelLabel?: string; profile?: string } = {}): Promise<CanaryRunResult> {
+  runCanary(options: { modelLabel?: string; profile?: string; sampleCount?: number } = {}): Promise<CanaryRunResult> {
     return requestJson(
       API_PATHS.canaryRun,
       { method: 'POST', body: JSON.stringify(options) },
@@ -404,7 +404,9 @@ export const apiClient = {
         const profile = mockState.canaryProfiles.find(row => row.name === options.profile);
         const label = profile?.model ?? options.modelLabel ?? 'mock-model';
         const gemini = profile?.provider === 'gemini';
-        const totalScore = gemini ? 75 : 100;
+        const sampleCount = options.sampleCount ?? 20;
+        const baseline = mockState.canaryHistory.some(row => row.mode === 'api' && row.profileName === profile?.name && row.modelLabel === label);
+        const status = !baseline ? 'baseline_created' : gemini ? 'drift' : 'verified';
         const result: CanaryRunResult = {
           runId: crypto.randomUUID(),
           timestamp: now.toISOString(),
@@ -412,17 +414,19 @@ export const apiClient = {
           profileName: profile?.name,
           mode: 'api',
           suiteVersion: '1.0.0',
-          status: gemini ? 'drift' : 'normal',
-          totalScore,
+          status,
+          sampleCount,
+          validSampleCount: sampleCount,
+          ...(baseline ? { jsd: gemini ? 0.29 : 0.07, confidenceInterval: [0.02, 0.35] } : {}),
+          cache: { status: gemini ? 'miss' : 'hit', coldCachedTokens: 0, warmCachedTokens: gemini ? 0 : 1152, warmTtftMs: gemini ? 570 : 209 },
           avgTtftMs: gemini ? 575 : 635,
           coldTtftMs: gemini ? 610 : 685,
           tokensPerSec: gemini ? 88.4 : 75.6,
           responseModel: label,
-          behaviorHash: (gemini ? 'b7' : 'a9').repeat(32),
-          driftRate: gemini ? 1 / 3 : 0,
           ...(gemini ? {} : { systemFingerprint: 'fp_mock', fingerprintChanged: false }),
-          summary: gemini ? 'DRIFT · 本次工程题或响应表现有波动。' : 'PASS · 四道工程题全部通过。',
-          probeDetails: buildEngineeringProbes(totalScore / 25),
+          summary: status === 'baseline_created' ? '已建立本机基准指纹。' :
+            status === 'drift' ? '本次单字样本有波动。' : '本次样本与本机基准一致。',
+          probeDetails: buildEngineeringProbes(gemini ? 3 : 4),
         };
         mockState.canaryHistory.unshift(result);
         return result;

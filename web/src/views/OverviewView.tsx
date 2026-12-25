@@ -13,6 +13,7 @@ import {
   PillTag,
   StatusDot,
   canaryStatusToDot,
+  canaryStatusToLabel,
   ratingToDot,
 } from '../components/StatusBadge';
 import type { OverviewResponse, RatingLevel, ScanReport } from '../types';
@@ -111,7 +112,7 @@ export function OverviewView({
           },
           {
             label: '模型',
-            value: lastCanary ? lastCanary.totalScore : '—',
+            value: lastCanary ? lastCanary.tier ?? canaryStatusToLabel(lastCanary.status) : '—',
             dot: lastCanary ? canaryStatusToDot(lastCanary.status) : undefined,
           },
         ]}

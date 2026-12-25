@@ -23,6 +23,7 @@ export interface RuleHit {
 export interface ScanReport {
   origin?: 'third_party' | 'builtin';
   hostLabel?: string;
+  host?: SkillDirectory['agent'];
   id: string;
   skillName: string;
   sourcePath: string;
@@ -34,6 +35,7 @@ export interface ScanReport {
   estimatedTokens: number;
   summaryPoints: string[];  // 最多 3 条给用户看的大白话核心结论
   hits: RuleHit[];
+  outboundDomains?: string[];
   quarantined: boolean;
   tokenCost: number;        // 本地确定性扫描恒为 0
 }
@@ -72,6 +74,25 @@ export interface AuditEntry {
   entryHash: string;        // sha256(seq + timestamp + payload + prevHash)
 }
 
+export type CanaryTier = 'Tier-A' | 'Tier-B' | 'Tier-C';
+type CanarySyntax = 'none' | 'ascii' | 'unicode' | 'mixed';
+export interface CanaryFormat {
+  quotes: CanarySyntax;
+  fences: 'none' | 'backtick' | 'tilde' | 'mixed';
+  punctuation: CanarySyntax;
+}
+
+export interface CanaryCache {
+  status: 'hit' | 'miss' | 'unreported' | 'inconsistent';
+  coldInputTokens?: number;
+  warmInputTokens?: number;
+  coldCachedTokens?: number;
+  warmCachedTokens?: number;
+  warmTtftMs?: number;
+}
+
+export type CanarySignal = 'ability' | 'reasoning' | 'cache' | 'model' | 'system_fingerprint' | 'ttft' | 'tps' | 'sample_quality';
+
 export interface CanaryRunResult {
   suiteVersion?: string;
   mode?: 'api' | 'session_blind';
@@ -80,8 +101,13 @@ export interface CanaryRunResult {
   runId: string;
   timestamp: string;
   modelLabel: string;
-  status: 'normal' | 'drift' | 'suspected_downgrade';
-  totalScore: number;       // 0-100
+  status: 'normal' | 'baseline_created' | 'verified' | 'drift' | 'suspected_downgrade';
+  totalScore?: number;      // Legacy history
+  tier?: CanaryTier;
+  host?: string;
+  reasoningEffort?: string;
+  syntaxFingerprint?: CanaryFormat;
+  knowledgeAnchors?: { window: string; outcome: 'recognized' | 'uncertain' | 'other' | 'missing' }[];
   avgTtftMs: number;
   tokensPerSec: number;
   coldTtftMs?: number;
@@ -94,13 +120,25 @@ export interface CanaryRunResult {
   behaviorHash?: string;
   behaviorSamples?: string[];
   driftRate?: number;
+  sampleCount?: number;
+  validSampleCount?: number;
+  sampleCounts?: number[][];
+  sampleTokens?: number;
+  jsd?: number;
+  confidenceInterval?: [number, number];
+  pValue?: number;
+  cache?: CanaryCache;
+  reasoningTokens?: number;
+  thinkingSignature?: 'absent' | 'present' | 'invalid';
+  signals?: CanarySignal[];
   baselineKey?: string;
   summary: string;          // 1 句直白结论
   probeDetails: Array<{
     probeId: string;
     name: string;
     passed: boolean;
-    score: number;
+    score?: number;        // Legacy history
+    level?: 'L1' | 'L2' | 'L3';
     ttftMs: number;
     reason: string;
   }>;

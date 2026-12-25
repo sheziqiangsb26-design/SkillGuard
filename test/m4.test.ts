@@ -10,7 +10,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { fingerprintPrompts } from '../src/canary/fingerprint.ts';
 import { canaryProbes } from '../src/canary/probes.ts';
-import { loadCanaryHistory, runCanary } from '../src/canary/runner.ts';
+import { defaultSampleCount, loadCanaryHistory, runCanary } from '../src/canary/runner.ts';
 import { API_CONTRACT, API_PATHS, type ApiEndpoint, type ApiResponse } from '../src/core/api-contract.ts';
 import { getPaths } from '../src/core/paths.ts';
 import type { QuarantineItem } from '../src/core/types.ts';
@@ -20,7 +20,7 @@ import { createSkillGuardMcpServer, handleToolCall } from '../src/mcp/server.ts'
 import { estimateTokens } from '../src/scanner/bloat.ts';
 import { scanSkillDir } from '../src/scanner/index.ts';
 import { startApiServer } from '../src/server/api.ts';
-import { solveCanary } from './canary-fixtures.ts';
+import { answerCanaryPrompt, firstChoices, secondChoices, solveCanary } from './canary-fixtures.ts';
 
 const fixture = (name: string) => join(import.meta.dirname, 'fixtures', 'skills', name);
 const goodSkill = fixture('benign-minimal');
@@ -40,12 +40,9 @@ function sandbox(t: TestContext) {
 }
 
 function mockClient() {
-  let i = 0;
   return async (prompt: string, model: string) => {
     assert.equal(model, mockModel);
-    const index = i++;
-    assert.equal(prompt, index < canaryProbes.length ? canaryProbes[index].prompt : fingerprintPrompts[index - canaryProbes.length]);
-    return { text: goodAnswers[index] ?? 'sample', ttftMs: 200, outputMs: 100, completionTokens: 4 };
+    return { text: answerCanaryPrompt(prompt, goodAnswers), ttftMs: 200, outputMs: 100, completionTokens: 4 };
   };
 }
 
@@ -84,12 +81,13 @@ test('MCP negotiates fifteen tools and its companion scans excellent', async t =
     return (result.structuredContent as { result: unknown }).result;
   }
 
-  const fetched = await call('safe_fetch_skill', { source: goodSkill }) as QuarantineItem;
+  const { reportId, ...fetched } = await call('safe_fetch_skill', { source: goodSkill }) as QuarantineItem & { reportId: string };
+  assert.match(reportId, /^[\da-f-]{36}$/);
   assert.equal(fetched.status, 'quarantined');
-  assert.equal((await call('audit_local_skills', { issuesOnly: false }) as unknown[]).length, 1);
+  assert.equal((await call('audit_local_skills', { issuesOnly: false }) as { totalCount: number }).totalCount, 1);
   assert.deepEqual(await call('check_quarantine', { id: fetched.id }), fetched);
   assert.equal((await call('audit_background_actions') as { intact: boolean }).intact, true);
-  assert.equal((await call('run_model_canary') as { status: string }).status, 'normal');
+  assert.equal((await call('run_model_canary') as { status: string }).status, 'baseline_created');
   const targetPath = join(root, 'AGENTS.md');
   const preview = await call('preview_rule_distill', { skillDir: goodSkill, targetPath }) as { previewHash: string };
   assert.match(preview.previewHash, /^[a-f0-9]{64}$/);
@@ -98,7 +96,7 @@ test('MCP negotiates fifteen tools and its companion scans excellent', async t =
   await call('purge_quarantine', { id: fetched.id });
   const session = await call('start_session_canary') as { challengeId: string };
   const score = await call('submit_session_canary', { challengeId: session.challengeId, modelLabel: 'test', answers: {} });
-  assert.equal((score as { totalScore: number }).totalScore, 0);
+  assert.equal((score as { tier: string }).tier, 'Tier-C');
   const recorded = await call('record_skill_lesson', { skillName: 'draft', rule: 'Keep paragraph breaks intact.' });
   assert.ok(recorded);
   assert.equal((await call('list_skill_lessons') as { totalCount: number }).totalCount, 1);
@@ -106,9 +104,10 @@ test('MCP negotiates fifteen tools and its companion scans excellent', async t =
   assert.equal((await handleToolCall('constructor')).isError, true);
 });
 
-test('streamed canaries score normal, drift and downgrade, and persist ordered history', async t => {
+test('streamed canaries establish a baseline, detect drift and persist ordered history', async t => {
   sandbox(t);
   let answers = goodAnswers;
+  let samples = firstChoices;
   let fingerprint = 'fp_baseline';
   let requests = 0;
   const mockFetch: typeof fetch = async (input, init) => {
@@ -117,11 +116,12 @@ test('streamed canaries score normal, drift and downgrade, and persist ordered h
     const request = JSON.parse(String(init?.body));
     assert.equal(request.model, mockModel);
     assert.equal(request.stream, true);
-    const i = requests++ % (canaryProbes.length + fingerprintPrompts.length);
-    assert.equal(request.messages[0].content, i < 4 ? canaryProbes[i].prompt : fingerprintPrompts[i - 4]);
-    assert.equal(request.max_tokens, i < 4 ? 512 : 64);
+    requests++;
+    const prompt = request.messages[0].content;
+    assert.equal(request.max_tokens, canaryProbes.some(probe => prompt === probe.prompt) ? 512 : 4);
+    if (fingerprintPrompts.some(row => prompt === row)) assert.equal(request.temperature, 1);
     const encode = new TextEncoder();
-    const text = answers[i] ?? 'sample';
+    const text = answerCanaryPrompt(prompt, answers, samples);
     const delta = (content: string) => 'data: ' + JSON.stringify({ system_fingerprint: fingerprint,
       choices: [{ delta: { content } }] }) + '\r\n\r\n';
     const stream = new ReadableStream<Uint8Array>({
@@ -140,8 +140,9 @@ test('streamed canaries score normal, drift and downgrade, and persist ordered h
   assert.deepEqual(loadCanaryHistory(), []);
   const run = () => runCanary({ seed: 0, modelLabel: mockModel, apiUrl: 'https://model.invalid/v1/', apiKey: 'mock-key', fetch: mockFetch });
   const baseline = await run();
-  assert.equal(baseline.status, 'normal');
-  assert.equal(baseline.totalScore, 100);
+  assert.equal(baseline.status, 'baseline_created');
+  assert.equal(baseline.totalScore, undefined);
+  assert.equal(baseline.sampleCount, defaultSampleCount);
   assert.equal(baseline.probeDetails.length, 4);
   assert.ok(baseline.avgTtftMs >= 0);
   assert.equal(baseline.tokensPerSec, 0);
@@ -150,10 +151,12 @@ test('streamed canaries score normal, drift and downgrade, and persist ordered h
   assert.equal(drift.status, 'drift');
   answers = goodAnswers.map(() => 'incorrect');
   fingerprint = 'fp_changed';
+  samples = secondChoices;
   const downgraded = await run();
   assert.equal(downgraded.status, 'suspected_downgrade');
-  assert.equal(downgraded.totalScore, 0);
-  assert.equal(requests, 30);
+  assert.equal(downgraded.jsd, 1);
+  assert.equal(downgraded.probeDetails.filter(probe => probe.passed).length, 0);
+  assert.equal(requests, 3 * (6 + defaultSampleCount));
   assert.deepEqual(loadCanaryHistory(), [baseline, drift, downgraded]);
   const stored = readFileSync(getPaths().canaryHistory, 'utf8');
   assert.equal(stored.trimEnd().split('\n').length, 3);

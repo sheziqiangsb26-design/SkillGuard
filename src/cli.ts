@@ -121,7 +121,7 @@ export function createCli() {
       const pruned = pruneMissingTrustEntries();
       print({ ...watchdog(), pruned: pruned.pruned });
     });
-  cli.command('canary').description('手动运行四题工程压测与六题行为指纹')
+  cli.command('canary').description('手动运行模型端点能力、缓存和单字指纹检测')
     .option('--profile <name...>', '依次测试一个或多个模型配置')
     .option('--model <model>', '模型名称')
     .option('--api-url <url>', 'OpenAI 兼容端点')

@@ -3,7 +3,7 @@ import type { RatingLevel, RuleHit, Severity } from '../core/types.ts';
 const cost: Record<Severity, number> = { critical: 0, high: 22, medium: 10, low: 4 };
 const order: Severity[] = ['critical', 'high', 'medium', 'low'];
 
-export function score(hits: RuleHit[], estimatedTokens: number) {
+export function score(hits: RuleHit[], estimatedTokens: number, officialNetwork = false) {
   const veto = hits.some(hit => hit.isRedline);
   const ids = new Set(hits.map(hit => hit.ruleId));
   const remaining = hits.reduce((value, hit) => value - cost[hit.severity], 100);
@@ -19,7 +19,7 @@ export function score(hits: RuleHit[], estimatedTokens: number) {
   let rating: RatingLevel;
   if (veto || securityScore < 50) rating = 'danger';
   else if (securityScore < 75 || efficiencyScore < 65 || hits.some(h => h.severity === 'high') || qualityWarning) rating = 'caution';
-  else if (securityScore >= 90 && efficiencyScore >= 85) rating = 'excellent';
+  else if (!officialNetwork && securityScore >= 90 && efficiencyScore >= 85) rating = 'excellent';
   else rating = 'good';
 
   const reasons = order.flatMap(level => hits.filter(h => h.severity === level).map(h => h.plainReason));

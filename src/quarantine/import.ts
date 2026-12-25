@@ -5,10 +5,28 @@ import { crc32 } from 'node:zlib';
 import { openPromise } from 'yauzl';
 import { LocalError } from '../core/local-error.ts';
 import { checkedPath, ensureDir, within } from '../core/storage.ts';
+import { assetKind, isStaticFile } from '../scanner/assets.ts';
 
 const maxBytes = 64 * 1024 * 1024;
-const maxFiles = 4096;
-const maxDepth = 32;
+const maxEntryBytes = 16 * 1024 * 1024;
+const maxEntries = 32_768;
+export const maxPackageDepth = 32;
+
+export function packageBudget() {
+  let entries = 0, nonStatic = 0, bytes = 0;
+  return {
+    entry() {
+      if (++entries > maxEntries) throw new LocalError('导入项超过 32768 个。');
+    },
+    bytes(size: number) {
+      if (!Number.isSafeInteger(size) || size < 0 || size > maxEntryBytes) throw new LocalError('单文件大小超过 16 MiB 或无效。');
+      if ((bytes += size) > maxBytes) throw new LocalError('导入内容超过 64 MiB。');
+    },
+    file(isStatic: boolean) {
+      if (!isStatic && ++nonStatic > 4096) throw new LocalError('非静态文件超过 4096 个。');
+    },
+  };
+}
 
 export function safeName(name: string) {
   if (!name || name.length > 240 || /[<>:"/\\|?*\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|[. ]$/u.test(name) ||
@@ -22,9 +40,10 @@ export function copyTree(source: string, target: string, omitGit = false) {
   if (within(source, target) || within(target, source)) throw new LocalError('源目录和目标目录重叠。');
   checkedPath(source);
   checkedPath(target);
-  let size = 0, count = 0;
+  checkDisk(dirname(target));
+  const budget = packageBudget();
   function visit(dir: string, out: string, depth: number) {
-    if (depth > maxDepth) throw new LocalError('目录嵌套超过上限。');
+    if (depth > maxPackageDepth) throw new LocalError('目录嵌套超过上限。');
     mkdirSync(out, { mode: 0o700 });
     const names = new Set<string>();
     for (const name of readdirSync(dir)) {
@@ -37,12 +56,13 @@ export function copyTree(source: string, target: string, omitGit = false) {
       const key = name.normalize('NFC').toLowerCase();
       if (names.has(key)) throw new LocalError('同一目录存在跨平台重名文件。');
       names.add(key);
-      if (++count > maxFiles) throw new LocalError('导入项超过 4096 个。');
+      budget.entry();
       const stat = lstatSync(from);
       if (stat.isDirectory()) visit(from, to, depth + 1);
       else {
         if (!stat.isFile() || stat.nlink !== 1) throw new LocalError('拒绝导入符号链接或特殊文件（link）。');
-        if ((size += stat.size) > maxBytes) throw new LocalError('导入内容超过 64 MiB。');
+        budget.bytes(stat.size);
+        budget.file(isStaticFile(name, from));
         copyFileSync(from, to, constants.COPYFILE_EXCL);
       }
     }
@@ -55,18 +75,26 @@ async function extract(archive: string, payload: string) {
   const zip = await openPromise(archive, { strictFileNames: true, validateEntrySizes: true })
     .catch(() => { throw new LocalError('无法打开 ZIP 归档。'); });
   try {
-    if (zip.entryCount > maxFiles) throw new LocalError('ZIP 导入项超过 4096 个。');
+    if (zip.entryCount > maxEntries) throw new LocalError('ZIP 导入项超过 32768 个。');
+    checkDisk(dirname(payload));
     mkdirSync(payload, { mode: 0o700 });
     const seen = new Set<string>();
     const paths = new Map<string, { path: string; directory: boolean }>();
-    let size = 0;
+    const budget = packageBudget();
+    let uncompressed = 0, compressed = 0;
     for await (const entry of zip.eachEntry()) {
       const folder = entry.fileName.endsWith('/');
       const parts = entry.fileName.replace(/\/$/, '').split('/').map(safeName);
       const kind = (entry.externalFileAttributes >>> 16) & 0xf000;
       if (entry.isEncrypted() || (kind && kind !== (folder ? 0x4000 : 0x8000)) ||
-          parts.length > maxDepth || !Number.isSafeInteger(entry.uncompressedSize) ||
-          (size += entry.uncompressedSize) > maxBytes) throw new LocalError('ZIP 含有不安全条目，或解压内容超过 64 MiB。');
+          parts.length > maxPackageDepth + Number(!folder) ||
+          (folder && (entry.uncompressedSize !== 0 || entry.compressedSize > 16))) throw new LocalError('ZIP 含有不安全条目。');
+      budget.bytes(entry.uncompressedSize);
+      uncompressed += entry.uncompressedSize;
+      compressed += entry.compressedSize;
+      if (!Number.isSafeInteger(entry.compressedSize) || entry.compressedSize < 0 || compressed > maxBytes ||
+          entry.uncompressedSize > Math.max(1024 * 1024, entry.compressedSize * 200) ||
+          uncompressed > Math.max(1024 * 1024, compressed * 200)) throw new LocalError('ZIP 压缩比或压缩大小超过安全上限。');
       const file = join(payload, ...parts);
       const key = file.normalize('NFC').toLowerCase();
       if (!within(payload, file) || seen.has(key)) throw new LocalError('ZIP 路径越界或重复。');
@@ -80,8 +108,10 @@ async function extract(archive: string, payload: string) {
         if (known && (known.path !== path || known.directory !== directory)) {
           throw new LocalError('ZIP 目录存在跨平台重名或文件类型冲突。');
         }
-        paths.set(key, { path, directory });
-        if (paths.size > maxFiles) throw new LocalError('计入隐式目录后，ZIP 导入项超过 4096 个。');
+        if (!known) {
+          budget.entry();
+          paths.set(key, { path, directory });
+        }
       }
       ensureDir(folder ? file : dirname(file));
       if (folder) continue;
@@ -95,6 +125,7 @@ async function extract(archive: string, payload: string) {
       }
       if (length !== entry.uncompressedSize || crc !== entry.crc32) throw new LocalError('ZIP 条目校验失败。');
       writeFileSync(file, Buffer.concat(data), { flag: 'wx', mode: 0o600 });
+      budget.file(isStaticFile(parts.at(-1)!, file));
     }
   } catch (error) {
     if (error instanceof LocalError || (error as NodeJS.ErrnoException).code === 'ENOSPC') throw error;
@@ -102,7 +133,7 @@ async function extract(archive: string, payload: string) {
   } finally { zip.close(); }
 }
 
-const maxGitMetadata = 4 * 1024 * 1024;
+const maxGitMetadata = 16 * 1024 * 1024;
 
 function checkDisk(cwd: string) {
   const volume = statfsSync(cwd, { bigint: true });
@@ -115,7 +146,7 @@ function checkGitFiles(cwd: string) {
   checkDisk(cwd);
   let count = 0, bytes = 0;
   function check(path: string, depth: number) {
-    if (++count > maxFiles || depth > maxDepth) throw new LocalError('Git 暂存项超过上限。');
+    if (++count > maxEntries || depth > maxPackageDepth) throw new LocalError('Git 暂存项超过上限。');
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (!stat) return;
     if (stat.isDirectory()) {
@@ -180,19 +211,19 @@ function checkGitTree(data: Buffer) {
   const text = data.toString('utf8');
   if (!Buffer.from(text).equals(data)) throw new LocalError('Git 目录清单包含非 UTF-8 文件名。');
   const entries = text.split('\0').slice(0, -1);
-  if (entries.length > maxFiles) throw new LocalError('Git 导入项超过 4096 个。');
-  let bytes = 0;
+  const budget = packageBudget();
   for (const entry of entries) {
+    budget.entry();
     const row = /^(\d+) (blob|tree) [a-f0-9]+\s+(\d+|-)\t([^]+)$/.exec(entry);
     if (!row || !['040000', '100644', '100755'].includes(row[1])) {
       throw new LocalError('Git 仓库含有符号链接、子模块或不支持的对象。');
     }
     const parts = row[4].split('/');
-    if (parts.length > maxDepth) throw new LocalError('Git 目录嵌套超过上限。');
+    if (parts.length > maxPackageDepth + Number(row[2] === 'blob')) throw new LocalError('Git 目录嵌套超过上限。');
     parts.forEach(safeName);
     if (row[2] === 'blob') {
-      const size = Number(row[3]);
-      if (!Number.isSafeInteger(size) || (bytes += size) > maxBytes) throw new LocalError('Git 内容超过 64 MiB。');
+      budget.bytes(Number(row[3]));
+      budget.file(Boolean(assetKind(parts.at(-1)!)));
     }
   }
 }

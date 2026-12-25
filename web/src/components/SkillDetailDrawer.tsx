@@ -84,6 +84,9 @@ export function SkillDetailDrawer({
         </div>
 
         <div className="pt-2 border-t border-[#E5E5EA] space-y-1 text-[11px] text-[#6E6E73] font-mono">
+          {report.outboundDomains?.length ? (
+            <div className="break-words">外联域名 {report.outboundDomains.join('、')}</div>
+          ) : null}
           <div className="truncate" title={report.sourcePath}>
             {report.sourcePath}
           </div>

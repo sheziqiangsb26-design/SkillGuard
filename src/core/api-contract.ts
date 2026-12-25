@@ -10,6 +10,7 @@ const score = z.number().min(0).max(100);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
 const timestamp = z.iso.datetime({ offset: true });
 const rating = z.enum(['excellent', 'good', 'caution', 'danger']);
+const unit = z.number().min(0).max(1);
 
 export const ruleHitSchema = z.strictObject({
   ruleId: text, severity: z.enum(['critical', 'high', 'medium', 'low']),
@@ -22,9 +23,11 @@ export const ruleHitSchema = z.strictObject({
 
 export const scanReportSchema = z.strictObject({
   origin: z.enum(['third_party', 'builtin']).optional(), hostLabel: text.optional(),
+  host: z.enum(['claude', 'codex', 'antigravity', 'cursor', 'openclaw', 'dsh', 'extra']).optional(),
   id: text, skillName: text, sourcePath: text, sha256: digest, scannedAt: timestamp, rating,
   securityScore: score, efficiencyScore: score, estimatedTokens: count,
   summaryPoints: z.array(text).max(3), hits: z.array(ruleHitSchema),
+  outboundDomains: z.array(text).optional(),
   quarantined: z.boolean(), tokenCost: z.literal(0),
 }) satisfies z.ZodType<ScanReport>;
 
@@ -49,17 +52,33 @@ export const whitelistSchema = z.strictObject({
   patterns: z.array(text), paths: z.array(text),
 }) satisfies z.ZodType<Whitelist>;
 
+const canarySyntax = z.enum(['none', 'ascii', 'unicode', 'mixed']);
+export const canarySampleCount = z.int().min(4).max(80);
 export const canarySchema = z.strictObject({
   suiteVersion: text.optional(), mode: z.enum(['api', 'session_blind']).optional(), profileName: text.optional(), assistedFlag: z.boolean().optional(),
-  runId: text, timestamp, modelLabel: text, status: z.enum(['normal', 'drift', 'suspected_downgrade']),
-  totalScore: score, avgTtftMs: z.number().nonnegative(), tokensPerSec: z.number().nonnegative(),
+  runId: text, timestamp, modelLabel: text, status: z.enum(['normal', 'baseline_created', 'verified', 'drift', 'suspected_downgrade']),
+  totalScore: score.optional(), tier: z.enum(['Tier-A', 'Tier-B', 'Tier-C']).optional(),
+  host: text.optional(), reasoningEffort: text.optional(),
+  syntaxFingerprint: z.strictObject({ quotes: canarySyntax, fences: z.enum(['none', 'backtick', 'tilde', 'mixed']),
+    punctuation: canarySyntax }).optional(),
+  knowledgeAnchors: z.array(z.strictObject({ window: text, outcome: z.enum(['recognized', 'uncertain', 'other', 'missing']) })).optional(),
+  avgTtftMs: z.number().nonnegative(), tokensPerSec: z.number().nonnegative(),
   coldTtftMs: z.number().nonnegative().optional(), durationMs: z.number().nonnegative().optional(), totalTokens: count.optional(),
   responseModel: text.optional(), responseModelChanged: z.boolean().optional(),
   systemFingerprint: text.optional(), fingerprintChanged: z.boolean().optional(),
   behaviorHash: digest.optional(), behaviorSamples: z.array(digest).length(6).optional(),
-  driftRate: z.number().min(0).max(1).optional(), baselineKey: digest.optional(),
+  driftRate: unit.optional(), baselineKey: digest.optional(),
+  sampleCount: canarySampleCount.optional(), validSampleCount: count.optional(), sampleTokens: count.optional(),
+  sampleCounts: z.array(z.array(count.max(80)).length(3)).length(4).optional(),
+  jsd: unit.optional(), confidenceInterval: z.tuple([unit, unit]).optional(), pValue: unit.optional(),
+  cache: z.strictObject({ status: z.enum(['hit', 'miss', 'unreported', 'inconsistent']),
+    coldInputTokens: count.optional(), warmInputTokens: count.optional(), coldCachedTokens: count.optional(), warmCachedTokens: count.optional(),
+    warmTtftMs: count.optional() }).optional(),
+  reasoningTokens: count.optional(), thinkingSignature: z.enum(['absent', 'present', 'invalid']).optional(),
+  signals: z.array(z.enum(['ability', 'reasoning', 'cache', 'model', 'system_fingerprint', 'ttft', 'tps', 'sample_quality'])).optional(),
   summary: text, probeDetails: z.array(z.strictObject({
-    probeId: text, name: text, passed: z.boolean(), score: z.number(), ttftMs: z.number().nonnegative(),
+    probeId: text, name: text, passed: z.boolean(), score: z.number().optional(), level: z.enum(['L1', 'L2', 'L3']).optional(),
+    ttftMs: z.number().nonnegative(),
     reason: z.string(),
   })),
 }) satisfies z.ZodType<CanaryRunResult>;
@@ -69,8 +88,9 @@ export const distillCardSchema = z.strictObject({
   title: text, content: z.string(), estimatedTokens: count, reason: text,
 }) satisfies z.ZodType<DistillRuleCard>;
 
+export const draftRulesSchema = z.array(text.max(320)).min(1).max(32);
 export const lessonInputSchema = z.strictObject({
-  skillName: text.max(128), rule: text.max(200), context: z.string().max(200).optional(),
+  skillName: text.max(128), rule: text.max(320), context: z.string().max(200).optional(),
   scope: z.enum(['project', 'global']).optional(),
 });
 export const lessonSchema = lessonInputSchema.extend({
@@ -157,7 +177,7 @@ export const API_CONTRACT = {
   canaryProfiles: route('GET', paths.canaryProfiles, empty, canaryProfilesSchema),
   updateCanaryProfiles: route('POST', paths.canaryProfiles, canaryProfilesSchema, canaryProfilesSchema),
   canaryRun: route('POST', paths.canaryRun, z.strictObject({
-    modelLabel: canaryLabel.optional(), profile: canaryLabel.optional(),
+    modelLabel: canaryLabel.optional(), profile: canaryLabel.optional(), sampleCount: canarySampleCount.optional(),
   }).optional(), canarySchema),
   analyze: route('POST', paths.analyze,
     z.union([

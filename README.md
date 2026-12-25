@@ -26,10 +26,10 @@ SkillGuard 在第三方 Skill 安装前与运行中提供本地确定性防护�
 1. **安装第三方 Skill**。先用 `safe_fetch_skill` 隔离检查 HTTPS Git 仓库、本机 ZIP 或技能目录，再确认要安装的子技能。
 2. **引入陌生 MCP Server**：先以只读 `skillguard scan --mcp` 审计宿主配置与环境变量引用风险。
 3. **臃肿 `caution` 包免装蒸馏**：对非危险、臃肿的 `caution` 技能（含隔离区 `quarantineId`）提议直通蒸馏进当前目录 `AGENTS.md` 托管区块，免装全包。
-4. **会话稳定性排查**。先做零密钥四题工程盲测。用户同意消耗额度后可运行多配置 API 探针。
+4. **会话稳定性排查**。先做零密钥阶梯盲测。用户同意消耗额度后可运行多配置 API 探针。
 5. **后台异动核查与缺失基线核销**：增量校验信任基线与哈希链账本；手动删除旧技能后支持显式 `pruneMissing` 核销磁盘已缺失的记录并记账。
-6. **可视化桌面小窗**：调用 `open_dashboard` 弹出无地址栏 `940×700` 独立便携桌面小窗；在聊天内预览则传入 `mode: "link"`。
-7. **积累实战经验**。技能交付中发生用户纠偏时，经用户同意记录短规则，在看板复核后晋升为项目规则。
+6. **可视化桌面小窗**。明确要求打开看板时调用 `open_dashboard`。`mode: "link"` 返回本机链接。
+7. **把刚才的改法写入项目规则**。用户提出蒸馏后，从当前对话提炼草案。对话里确认 Markdown 差异后写入，并自动归档经验。
 
 ---
 
@@ -38,16 +38,16 @@ SkillGuard 在第三方 Skill 安装前与运行中提供本地确定性防护�
 | 工具名 | 只读 | 说明 |
 | :--- | :---: | :--- |
 | `safe_fetch_skill` | 否 | 安全拉取第三方 Skill 至隔离区并返回体检报告（安装仍需单独确认） |
-| `audit_local_skills` | 是 | 默认仅扫描第三方。返回前 5 个危险项、前 3 个需留意项及正常总数。`issuesOnly: false` 返回全量，`includeBuiltin: true` 包含内置 |
+| `audit_local_skills` | 否 | 默认扫描第三方并保存报告。`includeBuiltin: true` 包含内置，`issuesOnly: false` 可显示更多安全项，`reportId` 可查既有报告 |
 | `check_quarantine` | 是 | 列出待审隔离清单，或按 UUID 查询单个隔离项详情 |
 | `approve_quarantine` | 否 | 用户确认后安装单技能，或传 `subSkills` 选装安全子项，并登记信任基线 |
 | `purge_quarantine` | 否 | 用户确认后彻底粉碎指定隔离副本 |
 | `audit_background_actions` | 否 | 执行 `<5ms` 增量信任基线巡检并核验 SHA-256 哈希链审计账本；可选 `pruneMissing: true` 核销磁盘已消失的旧记录 |
-| `start_session_canary` | 否 | 生成一次性四题盲测，完整题面以 JSON 写入 `content[0].text`，10 分钟有效 |
-| `submit_session_canary` | 否 | 轨 1：提交盲测答案，本地确定性判分并核查账本防作弊（不测裸 TTFT） |
-| `run_model_canary` | 否 | 每个配置运行四道工程题和六道行为指纹题，计 10 次请求 |
-| `preview_rule_distill` | 是 | 分析本地技能、隔离项的 `quarantineId` 与 `subSkill` 或所选经验，返回预览哈希 |
-| `apply_rule_distill` | 否 | 验证 `previewHash`，复扫并备份后写入当前项目 `AGENTS.md` 的托管区块 |
+| `start_session_canary` | 否 | 生成一次性无 Key 会话盲测，完整题面以 JSON 写入 `content[0].text`，10 分钟有效 |
+| `submit_session_canary` | 否 | 核验阶梯题、记录知识和格式指纹，并检查账本中的辅助调用 |
+| `run_model_canary` | 否 | 每配置默认 20 次独立单字采样，加四道工程题与冷热缓存双请求 |
+| `preview_rule_distill` | 是 | 可只传 `draftRules` 与 `skillName`，对话返回 Markdown、差异及 `previewHash` |
+| `apply_rule_distill` | 否 | 校验 `previewHash`、复扫并备份后更新 `AGENTS.md` 托管区块，同时归档确认的草案 |
 | `rollback_rule_distill` | 否 | 使用 `backupPath` 回滚当前目录 `AGENTS.md`，后续编辑会阻止回滚 |
 | `open_dashboard` | 否 | 默认打开无地址栏 `940×700` 独立看板小窗。`view` 可选 `skills`、`quarantine`、`distill`、`canary` 或 `audit`。`mode: "link"` 仅返回本机链接，兼容 `openBrowser: false` |
 | `record_skill_lesson` | 否 | 记录用户明确同意的本次纠偏，默认当前项目 |
@@ -55,9 +55,9 @@ SkillGuard 在第三方 Skill 安装前与运行中提供本地确定性防护�
 
 危险合集子项会独立锁定，安全子项仍可选择安装。危险单技能须由用户在本地看板二次确认，或在终端显式传入 `--force`。危险隔离内容禁止直通蒸馏。
 
-### MCP Apps 聊天内嵌卡片 + 脱敏摘要
+### 一句话安检和本地报告
 
-MCP Apps 通过 `ui://skillguard/panel.html` 展示评级、隔离状态、账本异常和探针得分。普通 MCP 宿主可直接读取 `content[0].text` 中的安全编号、规则原因和回滚别名。原始证据与完整差异在本地独立看板核对。
+普通工具直接返回聊天文本。安检每项用 `名称｜安全 / 需确认 / 危险｜原因` 表达，并附已识别的官方外联域名。名称按宿主和目录显示，同名副本追加 `#2`、`#3`。隔离仍使用 UUID。完整证据保存在 `~/.skillguard/reports/<reportId>.json`，保留最近 50 份。追问时可用 `audit_local_skills` 传入 `reportId`，需要限定技能时加 `skillName`。只有 `open_dashboard` 绑定 MCP Apps 界面。
 
 ---
 
@@ -107,6 +107,7 @@ SkillGuard 通过 `realpath` 识别官方系统只读路径，默认**静默跳�
   trust-registry.json      # 已放行 Skill 的 SHA-256 哈希与时间戳基线
   watcher-status.json      # 常驻哨兵状态与近期告警记录
   quarantine/<id>/         # 物理隔离区（未放行绝不进入正式 Skills 目录）
+  reports/<reportId>.json  # 完整扫描证据，最近 50 份
   audit/
     ledger.jsonl           # 只追加 SHA-256 哈希链审计账本（prevHash + entryHash）
     hook-window.json       # 最近命令滑动窗口（检测 R10 拆分载荷绕过）
@@ -172,12 +173,15 @@ SkillGuard 通过 `realpath` 识别官方系统只读路径，默认**静默跳�
 
 ---
 
-## 四题工程验毒针
+## 会话盲测与 API 端点指纹
 
-四题分别判定 `AGENTS.md` 指令优先级、嵌套工具 Schema、边界缺陷行号和 Unified Diff。补丁在内存中应用后与预期文件逐字比较。
+L1–L3 涵盖多步状态追踪、嵌套填参、读写交错与限域 Unified Diff。补丁在内存中应用，与预期文件逐字比较。
 
-1. **会话盲测**。`start_session_canary` 生成完整题面，`submit_session_canary` 在十分钟内确定性判分。4/4 为 `PASS`，其余为 `DRIFT`。账本检测到外部辅助会标记结果。
-2. **API 对照**。在 `canaryProfiles` 填写 `apiKeyEnv` 环境变量名，运行 `skillguard canary --profile gpt gemini`。每配置共 10 次请求，首题单独测冷启，其余最多四路并发。仅当工程题连续两次较同版正常基线少对至少两题，且行为指纹漂移或 `systemFingerprint` 变更，才标记 `DOWNGRADED`（疑似降级）。
+1. **会话盲测**。十分钟内提交 `answers`、`knowledgeAnswers` 与 `formatSample`。结果给出 Tier-A 旗舰稳定、Tier-B 轻微退化或 Tier-C 显著跌落。知识锚点只记录时间窗特征。行为漂移取同模型标签、宿主和推理档位的历史，账本会标记已接入工具的辅助调用。宿主提示词会影响能力和格式，结果无法锁定具体模型小版本。
+2. **API 对照**。配置 `apiKeyEnv` 后运行 `skillguard canary --profile gpt gemini`。每配置默认 26 次请求，20 次短单字采样、四道工程题和一对串行冷热请求。短采样目标在 1,000 词元内，缓存探测的长前缀及工程题另计。对同端点、配置和模型历史计算按语言平均的 Jensen–Shannon 散度（0–1）、95% bootstrap 区间与置换检验。检查推理词元、签名结构、冷热缓存报告、模型标签、系统指纹、首字延迟及吞吐。
+3. **读懂结论**。首次可用且协议一致的样本记为 `baseline_created`。结果与基准一致时返回 `verified`，仅发现波动时为 `drift`。显著散度同时伴有能力或协议异常才提示 `suspected_downgrade`。可比性取决于基准来源、采样数量与供应商响应格式。单次暖缓存未命中属于正常可观测结果。
+
+能力与行为探针参考了本地确定性判定、知识边界、单字分布和缓存对照方法。 [CCFingerprint](https://github.com/HoneyMeta/ccfingerprint) · [Claude Model Fingerprint](https://github.com/rt22766/claude-skill-model-fingerprint) · [One Token Is Enough](https://arxiv.org/abs/2607.10252) · [LLM Fingerprint Detector](https://github.com/ToseaAI/llm-fingerprint-detector) · [API Purity Check](https://github.com/yiios/llm-api-purity-check)
 
 ---
 
@@ -202,7 +206,7 @@ npm --prefix web run build
 | `fetch` | `skillguard fetch <source>` | 安全拉取第三方 Skill 至隔离区并体检 |
 | `quarantine` | `skillguard quarantine approve <id> <target-dir> --sub-skill <selector...>` | 按编号或名称选装合集子项，另提供 `list` 和 `purge` |
 | `audit` | `skillguard audit [--prune-missing]` | 校验哈希链账本；可选核销磁盘已缺失的旧信任基线 |
-| `canary` | `skillguard canary --profile gpt gemini` / `--history` | 运行四道工程题与六道指纹题，或查看历史 |
+| `canary` | `skillguard canary --profile gpt gemini` / `--history` | 检查能力、单字分布与冷热缓存，或读取历史 |
 | `distill` | `skillguard distill analyze\|preview\|apply\|rollback ...` | 支持多技能目录和 `--quarantine-id <id> --sub-skill <selector>` |
 | `hook` | `skillguard hook check [command]` / `install\|uninstall\|rollback <path>` | 运行时分级检查命令或管理宿主 `hooks.json` |
 | `mcp` | `skillguard mcp` | 启动 stdio MCP 服务（15 个工具 + MCP Apps 资源） |
@@ -211,7 +215,9 @@ npm --prefix web run build
 
 ### 选装合集并蒸馏规则
 
-合集优先识别根目录 `SKILL.md`，其次读取插件清单，再递归查找子技能。隔离区限制 4096 个导入项、64 MiB 内容和 128 个子技能。安装时逐项复扫并核验复制后的哈希。
+合集优先识别根目录 `SKILL.md`，其次读取插件清单，再递归查找子技能。隔离区按 32,768 个总条目、4,096 个非静态文件、16 MiB 单文件、64 MiB 总展开量和 128 个子技能设限。ZIP 检查压缩比，导入前检查两倍磁盘余量。二进制媒体验证文件头后计算哈希，SVG 流式检查活动内容。放行前逐项复扫，安装后核对哈希。
+
+仅使用具名业务环境变量并请求对应官方公开 API 时，报告可评为 `good`，并列出识别出的外联域名。读取凭据目录或密钥库、整份环境外发、访问 Webhook、裸 IP 或内网隧道仍属于红线。本机回环用于本地服务诊断。
 
 ```bash
 skillguard distill analyze ./skills/review ./skills/testing
@@ -224,7 +230,7 @@ skillguard distill rollback <backup-path>
 
 ### 复核与晋升实战经验
 
-经验默认按工作目录隔离，选择 `global` 可跨项目使用。相近规则按三元字符组匹配并合并次数，异值冲突留待复核。无冲突的规则出现三次后进入可晋升状态，也可在规则瘦身页提前勾选。看板预览差异，确认后将规则写入托管区块并更新晋升状态。 [REST 契约](docs/SPEC.md#5-本机-rest-api-契约)
+经验默认按工作目录隔离，显式选择 `global` 可跨项目记录。对话预览会合并同技能的项目经验和已有托管规则，标记异值，新确认的纠偏优先。单条可含行内代码和短句，最多 320 字。用户确认后，按预览哈希原子写入托管区，并归档为 `promoted`。相近反馈重复确认时累加 `hitCount`。`backupPath` 可恢复规则文档。 [REST 契约](docs/SPEC.md#5-本机-rest-api-契约)
 
 ### 无地址栏 `940×700` 独立便携桌面小窗
 

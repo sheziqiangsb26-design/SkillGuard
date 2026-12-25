@@ -76,20 +76,31 @@ export function discoverBundle(root: string) {
   return dirs.map(dir => ({ dir, relPath: relative(root, dir).split(sep).join('/') }));
 }
 
-export function checkBundleDependencies(dir: string) {
+const repoMetaDoc = /^(?:docs\/.*\.md|(?:README[^/]*|SPONSORS[^/]*|CHANGELOG[^/]*|CONTRIBUTING[^/]*|SECURITY[^/]*)\.md|LICENSE(?:\.[^/]+)?)$/i;
+const auxiliaryDoc = /^(?:scripts\/)?docs\/.+\.(?:mdx?|txt)$/i;
+const auxiliaryTest = /^(?:scripts\/)?tests?\/.+$/i;
+
+export function checkBundleDependencies(dir: string, bundleRoot?: string) {
   function walk(folder: string) {
     for (const entry of readdirSync(folder, { withFileTypes: true })) {
       const path = join(folder, entry.name);
       if (entry.isDirectory()) walk(path);
       else if (dependencyFile.test(entry.name)) {
+        const relFile = relative(dir, path).split(sep).join('/');
+        const isAuxiliary = auxiliaryDoc.test(relFile) || auxiliaryTest.test(relFile);
         const text = readOptional(path)!.toString('utf8');
         for (const match of text.matchAll(/[^\s"'\x60<>()\[\]{};,=]+/gu)) {
           const dependency = match[0].replace(/%(2e|2f|5c)/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
             .replace(/\\+/g, '/').replace(/[?#].*$/, '');
           if (dependency.includes('://') || !dependency.split('/').includes('..')) continue;
-          if (!within(dir, resolve(dirname(path), dependency))) {
-            throw new LocalError('合集子技能引用了自身目录以外的文件。');
+          const normalized = dependency.replace(/^\/+(?=\.\.(?:\/|$))/, '');
+          const target = resolve(dirname(path), normalized);
+          if (within(dir, target)) continue;
+          if (bundleRoot && within(bundleRoot, target)) {
+            const relTarget = relative(bundleRoot, target).split(sep).join('/');
+            if (isAuxiliary || repoMetaDoc.test(relTarget)) continue;
           }
+          throw new LocalError('合集子技能引用了自身目录以外的文件。');
         }
       }
     }

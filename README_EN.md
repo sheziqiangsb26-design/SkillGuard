@@ -26,10 +26,10 @@ The companion skill uses a main file under 350 estimated tokens and loads its pl
 1. **Installing third-party skills.** Use `safe_fetch_skill` for HTTPS Git repositories, local ZIP archives, and skill directories. Confirm which skills to install after scanning.
 2. **Adding unfamiliar MCP servers**: Run read-only `skillguard scan --mcp` before enabling the configuration.
 3. **Distilling bloated `caution` skills without installing**: Propose direct rule distillation (including `quarantineId` items) into the managed `AGENTS.md` block instead of mounting the entire bloated package.
-4. **Checking session stability.** Start with the four engineering questions in a keyless blind session. API comparisons require user approval to use model quota.
+4. **Checking session stability.** Start with the keyless capability and behavior probes. API comparisons use model quota and run on request.
 5. **Investigating background anomalies or stale missing entries**: Verify the trust baseline and hash-chained ledger; explicitly prune missing entries (`pruneMissing`) after manual skill deletions while logging the audit event.
-6. **Portable visual overview**: Call `open_dashboard` to launch an address-bar-free `940×700` desktop app window, or pass `mode: "link"` for inline host preview.
-7. **Capturing a lesson.** When the user corrects a skill-assisted deliverable, ask before saving the rule. Review and promote it from the dashboard.
+6. **Opening the dashboard.** Call `open_dashboard` when the user explicitly requests it. Use `mode: "link"` to return the local link.
+7. **Making a conversation correction a project rule.** On explicit request, propose the rule and review the Markdown diff in chat. Apply and archive it after confirmation.
 
 ---
 
@@ -38,16 +38,16 @@ The companion skill uses a main file under 350 estimated tokens and loads its pl
 | Tool | Read-Only | Description |
 | :--- | :---: | :--- |
 | `safe_fetch_skill` | No | Fetch and scan a third-party skill into quarantine (approval remains separate) |
-| `audit_local_skills` | Yes | Scan third-party skills locally. Returns up to 5 danger items, 3 caution items, and normal count (`issuesOnly: false` for all, `includeBuiltin: true` for built-ins) |
+| `audit_local_skills` | No | Scan third-party skills and save a local report. `includeBuiltin: true` includes built-ins, `issuesOnly: false` shows more safe results, and `reportId` reads a saved report |
 | `check_quarantine` | Yes | List pending quarantine items or inspect a single item by UUID |
 | `approve_quarantine` | No | Install a single skill or the safe bundle members named in `subSkills` after confirmation |
 | `purge_quarantine` | No | Permanently delete a quarantined copy after user confirmation |
 | `audit_background_actions` | No | Run `<5ms` incremental trust check and verify the SHA-256 hash-chained ledger; optional `pruneMissing: true` removes missing disk entries |
-| `start_session_canary` | No | Generate a one-time four-question blind challenge with complete JSON in `content[0].text` and a 10-minute TTL |
-| `submit_session_canary` | No | Track 1: deterministic local grading and anti-cheat ledger verification (no raw TTFT) |
-| `run_model_canary` | No | Run four engineering and six behavioral prompts, for ten API requests per profile |
-| `preview_rule_distill` | Yes | Return the preview hash for local skills, quarantined skills specified by `quarantineId` and `subSkill`, or selected lessons |
-| `apply_rule_distill` | No | Verify `previewHash`, rescan, back up and update the managed block of the project's `AGENTS.md` |
+| `start_session_canary` | No | Generate a one-use keyless challenge with complete JSON in `content[0].text` and a 10-minute time limit |
+| `submit_session_canary` | No | Grade capability, capture knowledge and formatting signals, and check the ledger for observed assistance |
+| `run_model_canary` | No | Send 20 short samples by default, four engineering questions and a cold/warm cache pair |
+| `preview_rule_distill` | Yes | Accept `draftRules` plus `skillName` on their own. Return Markdown, a concise diff, and `previewHash` |
+| `apply_rule_distill` | No | Verify `previewHash`, rescan, back up and update the managed block of `AGENTS.md`, then archive confirmed draft rules |
 | `rollback_rule_distill` | No | Restore `AGENTS.md` from `backupPath` if unmodified since apply |
 | `open_dashboard` | No | Open `skills`, `quarantine`, `distill`, `canary`, or `audit` in a `940×700` app window (`mode: "link"` returns only the URL) |
 | `record_skill_lesson` | No | Save an explicitly approved correction in the current project by default |
@@ -55,9 +55,9 @@ The companion skill uses a main file under 350 estimated tokens and loads its pl
 
 Dangerous bundle members stay locked individually. A human can confirm a force install of a dangerous single skill in the local dashboard or pass `--force` in a terminal. Direct distillation rejects dangerous quarantine content.
 
-### MCP Apps Inline Cards + Redacted Summary
+### One-line scan results and local reports
 
-MCP Apps hosts render ratings, quarantine states, audit findings, and probe scores from `ui://skillguard/panel.html`. Other hosts can read safe identifiers, fixed findings, and backup aliases from `content[0].text`. The standalone dashboard displays original evidence and complete diffs.
+Ordinary tools return text directly. Scan lines show a readable host and directory, the verdict and a short reason with any recognized official outbound hosts. Duplicate display names get `#2` and `#3` suffixes. Quarantine uses UUIDs. Full evidence goes to `~/.skillguard/reports/<reportId>.json`, with the latest 50 retained. Query a report through `audit_local_skills` with `reportId` and optionally `skillName`. Only `open_dashboard` attaches the MCP Apps interface.
 
 ---
 
@@ -141,12 +141,15 @@ Every scan finding carries `owaspRef` (OWASP ASI), `astRef` (OWASP AST), and `at
 
 ---
 
-## Four-question engineering canary
+## Keyless session and API endpoint canaries
 
-The probes test `AGENTS.md` precedence, nested tool arguments, an off-by-one error, and a Unified Diff. The grader applies the patch in memory and compares the resulting file byte for byte.
+The seeded L1–L3 battery tests state tracing, nested tool arguments, interleaved writes and a scoped Unified Diff. The grader applies the patch in memory and compares the final file byte for byte.
 
-1. **Blind session.** `start_session_canary` issues the questions, and `submit_session_canary` grades them within ten minutes. A score of 4/4 is `PASS`. Any lower score is `DRIFT`. The run flags observed tool assistance.
-2. **API comparison.** Set `apiKeyEnv` in each profile and run `skillguard canary --profile gpt gemini`. Each profile makes ten requests. The first measures cold-start latency and the rest use up to four concurrent requests. `DOWNGRADED` marks suspected degradation when two consecutive runs each miss at least two more engineering questions than the normal baseline for the same suite and the behavioral fingerprint drifts or `systemFingerprint` changes.
+1. **Blind session.** Submit `answers`, `knowledgeAnswers` and `formatSample` within ten minutes. The result reports Tier-A (stable), Tier-B (mild degradation) or Tier-C (significant degradation). Knowledge anchors describe date-window recall without affecting the tier. Style drift uses history for the same model label, host and reasoning effort. The ledger flags assistance it observes. Host prompts can shift these signals, so the session cannot identify an exact model revision.
+2. **API comparison.** Set `apiKeyEnv` in each profile and run `skillguard canary --profile gpt gemini`. Each profile sends 26 requests by default, including 20 independent short samples, four engineering questions and a sequential cold/warm pair. The short sampling targets under 1,000 tokens. Engineering and the long cache prompt cost extra. Compare same-endpoint, same-profile and same-model history with per-language Jensen–Shannon divergence (0–1), a bootstrap 95% interval and a permutation test. Protocol evidence includes reasoning usage and signature structure, cache accounting, model and system metadata, cold time to first token and output throughput.
+3. **Verdicts.** The first usable, protocol-consistent run yields `baseline_created`. `verified` indicates consistency with that local baseline. `drift` indicates a fluctuation or insufficient evidence. `suspected_downgrade` requires significant distribution divergence plus a capability or protocol anomaly. Results depend on reference provenance and sample quality. A warm-request cache miss is a valid observation.
+
+The diagnostic methods draw on deterministic ability probes, knowledge anchors, single-character distributions and cache controls. [CCFingerprint](https://github.com/HoneyMeta/ccfingerprint) · [Claude Model Fingerprint](https://github.com/rt22766/claude-skill-model-fingerprint) · [One Token Is Enough](https://arxiv.org/abs/2607.10252) · [LLM Fingerprint Detector](https://github.com/ToseaAI/llm-fingerprint-detector) · [API Purity Check](https://github.com/yiios/llm-api-purity-check)
 
 ---
 
@@ -171,7 +174,7 @@ npm --prefix web run build
 | `fetch` | `skillguard fetch <source>` | Safely fetch a skill into quarantine and scan it |
 | `quarantine` | `skillguard quarantine approve <id> <target-dir> --sub-skill <selector...>` | Select bundle members by ID or name, with `list` and `purge` for managing entries |
 | `audit` | `skillguard audit [--prune-missing]` | Verify hash-chained ledger; optionally prune missing baselines |
-| `canary` | `skillguard canary --profile gpt gemini` / `--history` | Run four engineering and six fingerprint probes or read history |
+| `canary` | `skillguard canary --profile gpt gemini` / `--history` | Probe capability, short-sample distributions and caching, or read history |
 | `distill` | `skillguard distill analyze\|preview\|apply\|rollback ...` | Use multiple skill directories or `--quarantine-id <id> --sub-skill <selector>` |
 | `hook` | `skillguard hook check [command]` / `install\|uninstall\|rollback <path>` | Tiered runtime hook inspection and management |
 | `mcp` | `skillguard mcp` | Start stdio MCP server (15 tools and MCP Apps resource) |
@@ -180,7 +183,9 @@ npm --prefix web run build
 
 ### Bundles, distillation, and practical lessons
 
-SkillGuard detects a root `SKILL.md` first, checks plugin manifests next, and then searches for nested skills. Imports are limited to 4,096 entries, 64 MiB of content, and 128 member skills. Approval rescans each selected subtree and verifies the installed copy against its scanned hash.
+SkillGuard detects a root `SKILL.md` first, checks plugin manifests next, and then searches for nested skills. Imports allow up to 32,768 entries, 4,096 non-static files, 16 MiB per file, 64 MiB expanded content, and 128 member skills. ZIP imports check compression ratios and imports reserve twice the maximum expanded size. Binary media are header-checked and hashed. SVGs are streamed for active-content checks. Approval rescans each selected subtree and verifies the installed copy against its scanned hash.
+
+A named business environment variable used with its matched official API can receive a `good` rating and outbound-host disclosure. Credential store reads, full environment exfiltration, webhooks, bare IPs and private tunnels still trigger redlines. Loopback addresses support local service diagnostics.
 
 ```sh
 skillguard distill preview --quarantine-id <id> --sub-skill <selector> --json
@@ -189,7 +194,7 @@ skillguard distill apply --quarantine-id <id> --sub-skill <selector> --preview-h
 
 Distillation follows references under the skill's `references/` and `static/` directories up to two levels, within a 256 KiB budget. User-approved corrections take priority, followed by literal engineering settings and general rules. The 600-token limit includes the managed-block markers.
 
-Local lessons live in `~/.skillguard/lessons.jsonl`. They are scoped to the working directory unless the user opts into global scope. Character trigrams group similar corrections, and conflicting values stay in review. A consistent correction becomes ready after three sightings. Users can also select lessons for early promotion in the dashboard, review the diff, and apply it. [REST contract](docs/SPEC.md#5-本机-rest-api-契约)
+Local lessons live in `~/.skillguard/lessons.jsonl` and default to the current project. On explicit request, the agent proposes conversation-derived `draftRules` and a `skillName`. The preview merges related project lessons and existing managed rules, flags conflicting values and gives the new correction priority. Rules can include inline code and short sentences up to 320 characters. A single confirmation applies the preview and archives the rules as `promoted`. Similar repeated corrections increment `hitCount`. The returned `backupPath` alias can restore the rule document. [REST contract](docs/SPEC.md#5-本机-rest-api-契约)
 
 ### Portable `940×700` Desktop Window
 

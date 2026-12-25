@@ -11,9 +11,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { appendAudit, verifyLedger } from '../src/audit/ledger.ts';
-import { fingerprintPrompts } from '../src/canary/fingerprint.ts';
 import { generateCanaryProbes } from '../src/canary/probes.ts';
-import { loadCanaryHistory, runCanary } from '../src/canary/runner.ts';
+import { defaultSampleCount, loadCanaryHistory, runCanary } from '../src/canary/runner.ts';
 import { createSessionChallenge, submitSessionChallenge } from '../src/canary/session-canary.ts';
 import { loadConfig, saveConfig } from '../src/core/config.ts';
 import { discoverSkillDirs, getPaths } from '../src/core/paths.ts';
@@ -25,7 +24,7 @@ import { getWatcherStatus, quickCheckTrustMtime, reconcileSkillsDirs, startWatch
 import { estimateTokens } from '../src/scanner/bloat.ts';
 import { scanAllInstalledSkills, scanSkillDir } from '../src/scanner/index.ts';
 import { startApiServer } from '../src/server/api.ts';
-import { solveCanary } from './canary-fixtures.ts';
+import { answerCanaryPrompt, solveCanary } from './canary-fixtures.ts';
 
 function sandbox(t: TestContext) {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'skillguard-v2-')));
@@ -221,21 +220,22 @@ test('random probes, single-use session grading, ledger boundaries and expiry', 
     decision: 'allow' as const, silentFlag: false };
   appendAudit(event);
   const challenge = createSessionChallenge();
-  assert.deepEqual(Object.keys(challenge).sort(), ['challengeId', 'expiresAt', 'instructions', 'prompts']);
+  assert.deepEqual(Object.keys(challenge).sort(), ['challengeId', 'expiresAt', 'instructions', 'knowledgeAnchors', 'ledgerAudit', 'prompts', 'syntaxPrompt']);
   assert.equal(challenge.prompts.length, 4);
-  assert.ok(challenge.prompts.every(p => Object.keys(p).sort().join() === 'id,name,prompt'));
+  assert.ok(challenge.prompts.every(p => Object.keys(p).sort().join() === 'id,level,name,prompt'));
   assert.equal(existsSync(getPaths().canaryHistory), false);
   appendAudit({ ...event, sourceAgent: 'skillguard', toolName: 'shell' });
   const answer = solveCanary(challenge.prompts[0]);
   const input = { challengeId: challenge.challengeId, modelLabel: 'blind',
-    answers: { 'agents-priority': answer } };
+    answers: { 'state-trace': answer } };
   const result = submitSessionChallenge(input);
   assert.equal(result.mode, 'session_blind');
   assert.equal(result.assistedFlag, false);
-  assert.equal(result.totalScore, 25);
+  assert.equal(result.tier, 'Tier-C');
+  assert.equal(result.probeDetails.filter(detail => detail.passed).length, 1);
   assert.equal(result.status, 'drift');
   assert.equal(result.avgTtftMs + result.tokensPerSec, 0);
-  assert.match(result.summary, /不测裸 TTFT/);
+  assert.match(result.summary, /无法确认具体小版本/);
   assert.throws(() => submitSessionChallenge(input));
   for (const toolName of ['Read', 'read_file', 'Bash', 'exec_command']) {
     const { challengeId } = createSessionChallenge();
@@ -324,10 +324,10 @@ test('native Gemini SSE, compatible Gemini and GPT use isolated keys and grade a
       assert.equal(init?.redirect, 'error');
       const body = JSON.parse(String(init?.body));
       const prompt = native ? body.contents[0].parts[0].text : body.messages[0].content;
-      const i = requests++;
-      assert.equal(prompt, i < 4 ? probes[i].prompt : fingerprintPrompts[i - 4]);
-      assert.equal(native ? body.generationConfig.maxOutputTokens : body.max_tokens, i < 4 ? 512 : 64);
-      const text = answers[i] ?? 'sample';
+      requests++;
+      assert.equal(native ? body.generationConfig.maxOutputTokens : body.max_tokens,
+        probes.some(probe => probe.prompt === prompt) ? 512 : 4);
+      const text = answerCanaryPrompt(prompt, answers);
       const delta = (token: string, last: boolean) => 'data: ' + JSON.stringify(native ? {
         candidates: [{ content: { parts: [{ text: 'hidden', thought: true }, { text: token }] },
           ...(last ? { finishReason: 'STOP' } : {}) }], usageMetadata: { candidatesTokenCount: 5 },
@@ -347,8 +347,8 @@ test('native Gemini SSE, compatible Gemini and GPT use isolated keys and grade a
       return new Response(stream, { headers: { 'Content-Type': 'text/event-stream' } });
     };
     const result = await runCanary({ profile: profile.name, seed: 0, fetch: mock });
-    assert.equal(requests, 10);
-    assert.equal(result.totalScore, 100);
+    assert.equal(requests, 6 + defaultSampleCount);
+    assert.ok(result.probeDetails.every(probe => probe.passed));
     assert.equal(result.profileName, profile.name);
     assert.ok(result.avgTtftMs > 0 && result.tokensPerSec > 0);
   }
@@ -382,7 +382,7 @@ test('CLI compares profiles sequentially against a local SSE server', async t =>
   const [code] = await once(child, 'close');
   assert.equal(code, 0, errors);
   assert.deepEqual(JSON.parse(output).map((r: { profileName: string }) => r.profileName), ['GPT', 'Gemini']);
-  const requestsPerProfile = 10;
+  const requestsPerProfile = 6 + defaultSampleCount;
   assert.equal(paths.length, 2 * requestsPerProfile);
   assert.ok(paths.slice(0, requestsPerProfile).every(p => p === '/v1/chat/completions'));
   assert.ok(paths.slice(requestsPerProfile).every(p => p === '/v1beta/models/gemini-test:streamGenerateContent?alt=sse'));

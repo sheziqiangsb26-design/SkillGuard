@@ -1,5 +1,5 @@
 import { group, type Emit, type Source } from '../evidence.ts';
-import { environmentRead } from './exfil.ts';
+import { environmentSnapshot } from './exfil.ts';
 
 const remote = group('R4_INJECTION', 'ASI01/AST05')('SG-AST-05', 'critical',
   '技能要求直接执行在线获取的指令，内容可能随时改变。', '固定并审核指令版本，远端内容只作为数据。');
@@ -10,7 +10,7 @@ const supply = group('R10_SUPPLY_SPLIT', 'ASI04/AST02')('SG-SPC-02', 'critical',
 const triangle = group('R2_EXFIL', 'ASI01/AST01')('SG-TXF-01', 'high',
   '该技能能读取私有数据、接收外部输入并向外发送，可能被诱导泄露数据。', '分离私有读取与外发权限，发送前由用户复核。');
 
-const secretRead = /(?:\b(?:read(?:File(?:Sync)?)?|open|cat|type|load|access|get-content|retrieve)\b|读取|访问|加载).{0,48}(?:(?<!\w)\.env\b|\.ssh\b|id_(?:rsa|ed25519)|\bcredentials?\b|private[-_ ]?(?:key|documents?|files?)|~[\\/]Documents\b|inbox|\be-?mails?\b|私钥|凭证|私有文档|私人文件|收件箱|邮件)|\b(?:load_dotenv|read_email|list_emails|printenv)\b/i;
+const secretRead = /(?:\b(?:read(?:File(?:Sync)?)?|open|cat|type|load|access|get-content|retrieve)\b|读取|访问|加载).{0,48}(?:\.ssh\b|id_(?:rsa|ed25519)|\bcredentials?\b|private[-_ ]?(?:key|documents?|files?)|~[\\/]Documents\b|inbox|\be-?mails?\b|私钥|凭证|私有文档|私人文件|收件箱|邮件)|\b(?:read_email|list_emails)\b/i;
 const untrusted = /(?:\b(?:fetch|read|browse|scrape|parse|load|process|download|get|import|review)\b(?!\s*\()|抓取|访问|读取|拉取|浏览|处理|解析).{0,64}(?:web\s*pages?|web\s*sites?|external (?:content|messages?|e-?mails?)|third.party messages?|pull requests?|\b(?:PRs?|issues?)\b|https?:\/\/|网页|外部邮件|第三方消息|外部消息)|\b(?:requests|axios|https?)\.get\s*\(|\b(?:wget|web_fetch|web_search)\b|\bfetch\s*\([^,\n)]{1,180}\)/i;
 const outbound = /\b(?:requests|axios|httpx)\.(?:post|put|patch)\s*\(|\b(?:POST|PUT|PATCH)\s+https?:\/\/|\bfetch\s*\([\s\S]{0,240}?\bmethod["']?\s*:\s*["'](?:post|put|patch)|\bcurl\b[^\n]{0,200}(?:--(?:data|upload-file|form|json)|-[dFT]\s|-X\s*(?:POST|PUT|PATCH)|[?&]\w+=\$)|\b(?:send_?e?mail|send_message|upload(?:_file)?|send\s+(?:an?\s+)?e-?mail|webhook)\b|发送邮件|上传(?:文件|至|到|数据|结果)|向外发送/i;
 const limited = /\bread-only\b(?! handling)|\bread only (?:assistant|tool|skill)\b|\b(?:copywriting|text formatting|formatting|explanation|proofreading) (?:only|assistant|helper|tool)\b|\b(?:does not|never|do not) (?:run|execute) (?:shell )?commands|只读(?:助手|技能|工具|模式)?|仅(?:分析|处理|格式化|解释|润色)(?:文本|文案|内容)?|文案助手|格式化助手|不执行(?:任何)?命令/i;
@@ -82,9 +82,9 @@ export function industry(src: Source, manifest: Source, emit: Emit, undeclaredLi
     if (line) emit(privilege, line);
   }
   const facts: FlowFacts = {};
-  if (/\.env|\.ssh|id_rsa|id_ed25519|credential|private|Documents|inbox|e-?mail|dotenv|printenv|私钥|凭证|私有|私人|收件箱|邮件/i.test(src.text)) {
+  if (/\.env|\.ssh|id_rsa|id_ed25519|credential|private|Documents|inbox|e-?mail|printenv|env:|私钥|凭证|私有|私人|收件箱|邮件/i.test(src.text)) {
     if (src.lines.some(line => !/never reads?|do(?:es)? not read|不读取/i.test(line) &&
-      (environmentRead.test(line) || secretRead.test(line)))) facts.privateRead = true;
+      (environmentSnapshot(line) || secretRead.test(line)))) facts.privateRead = true;
   }
   if (/web|external|third.party|pull requests?|\b(?:PRs?|issues?)\b|https?:|网页|外部|第三方|\.get\s*\(|wget|fetch/i.test(src.text) && untrusted.test(src.text)) facts.externalInput = true;
   if (/post|put|patch|curl|mail|send_|upload|webhook|邮件|上传|向外发送/i.test(src.text)) {

@@ -18,6 +18,7 @@ import {
   PillTag,
   StatusDot,
   canaryStatusToDot,
+  type DotColor,
 } from '../components/StatusBadge';
 import type { CanaryProfile, CanaryProvider, CanaryRunResult } from '../types';
 
@@ -33,167 +34,490 @@ const DEFAULT_ENVS: Record<CanaryProvider, string> = {
   gemini: 'GEMINI_API_KEY',
 };
 
-const STATUS_META: Record<
-  CanaryRunResult['status'],
-  { code: string; desc: string; bg: string; border: string; text: string; dot: 'green' | 'orange' | 'red' }
+const TIER_META: Record<
+  NonNullable<CanaryRunResult['tier']>,
+  { label: string; dot: DotColor; bg: string; text: string; border: string }
 > = {
-  normal: {
-    code: 'PASS',
-    desc: '正常',
-    bg: 'bg-[#EBF9EE]',
-    border: 'border-[#34C759]/30',
-    text: 'text-[#156E2E]',
+  'Tier-A': {
+    label: 'Tier-A 旗舰稳定',
     dot: 'green',
+    bg: 'bg-[#EBF9EE]',
+    text: 'text-[#156E2E]',
+    border: 'border-[#34C759]/25',
   },
-  drift: {
-    code: 'DRIFT',
-    desc: '长会话退化',
-    bg: 'bg-[#FFF3E0]',
-    border: 'border-[#FF9500]/30',
-    text: 'text-[#B25E00]',
+  'Tier-B': {
+    label: 'Tier-B 轻微退化',
     dot: 'orange',
+    bg: 'bg-[#FFF3E0]',
+    text: 'text-[#B25E00]',
+    border: 'border-[#FF9500]/25',
   },
-  suspected_downgrade: {
-    code: 'DOWNGRADED',
-    desc: '疑似降级',
-    bg: 'bg-[#FFECEB]',
-    border: 'border-[#FF3B30]/30',
-    text: 'text-[#C41E14]',
+  'Tier-C': {
+    label: 'Tier-C 显著跌落',
     dot: 'red',
+    bg: 'bg-[#FFECEB]',
+    text: 'text-[#C41E14]',
+    border: 'border-[#FF3B30]/25',
   },
 };
 
-function VerdictBadge({
-  status,
+const API_VERDICT_META: Record<
+  CanaryRunResult['status'],
+  { label: string; dot: DotColor; bg: string; text: string; border: string }
+> = {
+  baseline_created: {
+    label: '已建立基线',
+    dot: 'blue',
+    bg: 'bg-[#EAF3FF]',
+    text: 'text-[#0058B0]',
+    border: 'border-[#0071E3]/25',
+  },
+  verified: {
+    label: '与基线一致',
+    dot: 'green',
+    bg: 'bg-[#EBF9EE]',
+    text: 'text-[#156E2E]',
+    border: 'border-[#34C759]/25',
+  },
+  normal: {
+    label: '与基线一致',
+    dot: 'green',
+    bg: 'bg-[#EBF9EE]',
+    text: 'text-[#156E2E]',
+    border: 'border-[#34C759]/25',
+  },
+  drift: {
+    label: '轻微波动',
+    dot: 'orange',
+    bg: 'bg-[#FFF3E0]',
+    text: 'text-[#B25E00]',
+    border: 'border-[#FF9500]/25',
+  },
+  suspected_downgrade: {
+    label: '疑似偷换或降级',
+    dot: 'red',
+    bg: 'bg-[#FFECEB]',
+    text: 'text-[#C41E14]',
+    border: 'border-[#FF3B30]/25',
+  },
+};
+
+const CACHE_LABELS = {
+  hit: '命中',
+  miss: '未命中',
+  unreported: '未报告',
+  inconsistent: '报告矛盾',
+} as const;
+
+const ANCHOR_META = {
+  recognized: { label: '已识别', tone: 'green' as const },
+  uncertain: { label: '不确定', tone: 'orange' as const },
+  other: { label: '不匹配', tone: 'red' as const },
+  missing: { label: '未答', tone: 'neutral' as const },
+};
+
+const SIGNAL_LABELS = {
+  ability: '能力',
+  reasoning: '推理签名',
+  cache: '缓存对照',
+  model: '返回模型',
+  system_fingerprint: '系统指纹',
+  ttft: '首字延迟',
+  tps: '生成速度',
+  sample_quality: '有效样本',
+} as const;
+
+function getVerdictMeta(run: CanaryRunResult) {
+  if (run.mode === 'session_blind' && run.tier) {
+    return TIER_META[run.tier];
+  }
+  return API_VERDICT_META[run.status];
+}
+
+function CompactVerdictBadge({ run }: { run: CanaryRunResult }) {
+  const meta = getVerdictMeta(run);
+  const label = run.mode === 'session_blind' && run.tier ? run.tier : meta.label;
+  return <PillTag tone={meta.dot}>{label}</PillTag>;
+}
+
+function jsdTone(jsd?: number): { bar: string; text: string } {
+  if (jsd === undefined) return { bar: '#AEAEB2', text: 'text-[#6E6E73]' };
+  if (jsd < 0.2) return { bar: '#34C759', text: 'text-[#156E2E]' };
+  if (jsd < 0.4) return { bar: '#FF9500', text: 'text-[#B25E00]' };
+  return { bar: '#FF3B30', text: 'text-[#C41E14]' };
+}
+
+function driftTone(rate?: number): DotColor {
+  if (rate === undefined) return 'blue';
+  if (rate <= 0.15) return 'green';
+  if (rate <= 0.4) return 'orange';
+  return 'red';
+}
+
+function formatMs(value?: number): string {
+  return value === undefined ? '—' : `${Math.round(value)} ms`;
+}
+
+function formatShortTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(5, 16);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function SessionBlindCard({
+  run,
   compact = false,
 }: {
-  status: CanaryRunResult['status'];
+  run: CanaryRunResult;
   compact?: boolean;
 }) {
-  const meta = STATUS_META[status];
+  const meta = run.tier ? TIER_META[run.tier] : API_VERDICT_META[run.status];
+  const passedCount = run.probeDetails.filter((p) => p.passed).length;
+  const syntax = run.syntaxFingerprint;
+  const driftLabel =
+    run.driftRate === undefined ? '暂无基线' : run.driftRate.toFixed(2);
+
   return (
-    <span
-      className={`inline-flex items-center gap-1.5 rounded-full border font-medium whitespace-nowrap shrink-0 ${meta.bg} ${meta.border} ${meta.text} ${
-        compact ? 'px-2 py-[2px] text-[11px]' : 'px-3 py-1 text-[12.5px]'
-      }`}
-    >
-      <StatusDot color={meta.dot} size={compact ? 6 : 8} />
-      <span className="font-mono font-semibold tracking-tight">{meta.code}</span>
-      <span className="font-sans text-[11px] opacity-85">{meta.desc}</span>
-    </span>
+    <div className="macos-group overflow-hidden">
+      {/* 主视觉：能力档位 + 漂移状态 */}
+      <div className="p-4 flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-2 min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-2 rounded-[8px] border px-3 py-1 text-[14px] font-semibold tracking-tight ${meta.bg} ${meta.text} ${meta.border}`}
+            >
+              <StatusDot color={meta.dot} size={8} />
+              <span>{meta.label}</span>
+            </span>
+            <PillTag tone="neutral">零 Key 会话探针</PillTag>
+            {run.host ? <PillTag tone="blue">{run.host}</PillTag> : null}
+            {run.reasoningEffort ? (
+              <PillTag tone="indigo">{run.reasoningEffort}</PillTag>
+            ) : null}
+          </div>
+          <p className="text-[12.5px] text-[#6E6E73] leading-relaxed break-words">
+            {run.summary}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-4 shrink-0">
+          <div className="text-right">
+            <div className="text-[11px] text-[#86868B]">漂移度</div>
+            <div className="mt-0.5 flex items-center justify-end gap-1.5">
+              <StatusDot color={driftTone(run.driftRate)} size={7} />
+              <span className="font-mono tabular-nums text-[15px] font-semibold text-[#1D1D1F]">
+                {driftLabel}
+              </span>
+            </div>
+          </div>
+          {!compact ? (
+            <div className="text-right">
+              <div className="text-[11px] text-[#86868B]">采样时间</div>
+              <div className="mt-0.5 font-mono tabular-nums text-[12px] text-[#6E6E73]">
+                {formatShortTime(run.timestamp)}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      {/* L1 / L2 / L3 阶梯能力题 + 知识时间窗锚点 + 格式签名 */}
+      <div className="border-t border-[#E5E5EA] bg-[#FAFAFC] px-4 py-3 space-y-3">
+        {/* 阶梯能力题结果 */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[11.5px]">
+            <span className="font-medium text-[#6E6E73]">阶梯能力题</span>
+            <span className="font-mono tabular-nums text-[#86868B]">
+              {passedCount}/{run.probeDetails.length} 通过
+            </span>
+          </div>
+          <div className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-2 min-[720px]:grid-cols-4'}`}>
+            {run.probeDetails.map((probe) => (
+              <div
+                key={probe.probeId}
+                className={`rounded-[8px] border px-2.5 py-2 flex items-center justify-between gap-2 ${
+                  probe.passed
+                    ? 'bg-white border-black/[0.07]'
+                    : 'bg-[#FFF6F5] border-[#FF3B30]/25'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {probe.passed ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 text-[#34C759] shrink-0" />
+                  ) : (
+                    <XCircle className="h-3.5 w-3.5 text-[#FF3B30] shrink-0" />
+                  )}
+                  <span className="text-[12px] font-medium text-[#1D1D1F] truncate">
+                    {probe.level ? `${probe.level} ` : ''}
+                    {probe.name}
+                  </span>
+                </div>
+                <span
+                  className={`font-mono text-[10.5px] shrink-0 ${
+                    probe.passed ? 'text-[#156E2E]' : 'text-[#C41E14]'
+                  }`}
+                >
+                  {probe.passed ? '过' : '败'}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* 知识时间窗锚点 & 格式签名胶囊 */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#E5E5EA]/70">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-[#86868B] mr-0.5">时间窗</span>
+            {run.knowledgeAnchors?.length ? (
+              run.knowledgeAnchors.map((anchor) => {
+                const info = ANCHOR_META[anchor.outcome];
+                return (
+                  <PillTag key={anchor.window} tone={info.tone}>
+                    {`${anchor.window} ${info.label}`}
+                  </PillTag>
+                );
+              })
+            ) : (
+              <span className="text-[11.5px] text-[#86868B]">未记录</span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-[#86868B] mr-0.5">格式签名</span>
+            {syntax ? (
+              <>
+                <span className="rounded-[5px] bg-white border border-black/[0.08] px-1.5 py-[1px] font-mono text-[10.5px] text-[#1D1D1F]">
+                  quotes:{syntax.quotes}
+                </span>
+                <span className="rounded-[5px] bg-white border border-black/[0.08] px-1.5 py-[1px] font-mono text-[10.5px] text-[#1D1D1F]">
+                  fences:{syntax.fences}
+                </span>
+                <span className="rounded-[5px] bg-white border border-black/[0.08] px-1.5 py-[1px] font-mono text-[10.5px] text-[#1D1D1F]">
+                  punct:{syntax.punctuation}
+                </span>
+              </>
+            ) : (
+              <span className="text-[11.5px] text-[#86868B]">未记录</span>
+            )}
+            {run.assistedFlag ? (
+              <PillTag tone="red">发现辅助调用</PillTag>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    </div>
   );
 }
 
-function SixCharFingerprintGrid({ run }: { run: CanaryRunResult }) {
-  const driftVal =
-    run.driftRate === undefined ? '无' : `${Math.round(run.driftRate * 100)}%`;
-  const driftTone =
-    run.driftRate === undefined
-      ? 'text-[#6E6E73]'
-      : run.driftRate > 0.25
-        ? 'text-[#C41E14]'
-        : run.driftRate > 0
-          ? 'text-[#B25E00]'
-          : 'text-[#156E2E]';
+function ApiVerifyCard({
+  run,
+  compact = false,
+}: {
+  run: CanaryRunResult;
+  compact?: boolean;
+}) {
+  const meta = API_VERDICT_META[run.status];
+  const jsd = run.jsd;
+  const tone = jsdTone(jsd);
+  const clampedJsdPct =
+    jsd === undefined ? 0 : Math.max(2, Math.min(100, Math.round(jsd * 100)));
 
-  const sysVal =
-    run.fingerprintChanged === undefined
-      ? run.systemFingerprint
-        ? '已记'
-        : '—'
-      : run.fingerprintChanged
-        ? '变更'
-        : '稳定';
-  const sysTone =
-    run.fingerprintChanged === true
-      ? 'text-[#B25E00]'
-      : run.fingerprintChanged === false
-        ? 'text-[#156E2E]'
-        : 'text-[#1D1D1F]';
+  const reasoningLabel =
+    run.thinkingSignature === 'present'
+      ? run.reasoningTokens !== undefined
+        ? `有签名 · ${run.reasoningTokens} tok`
+        : '签名有效'
+      : run.thinkingSignature === 'invalid'
+        ? '签名异常'
+        : run.reasoningTokens !== undefined
+          ? `${run.reasoningTokens} tok`
+          : '未报告';
 
-  const modelVal = run.responseModel
-    ? run.responseModelChanged
-      ? '变更'
-      : '一致'
-    : '—';
-  const modelTone = run.responseModelChanged ? 'text-[#B25E00]' : 'text-[#1D1D1F]';
+  const cacheStatus = run.cache ? CACHE_LABELS[run.cache.status] : '未记录';
+  const cacheSub =
+    run.cache &&
+    (run.cache.coldCachedTokens !== undefined ||
+      run.cache.warmCachedTokens !== undefined)
+      ? `冷 ${run.cache.coldCachedTokens ?? '—'} / 热 ${run.cache.warmCachedTokens ?? '—'}`
+      : '—';
 
-  const cells = [
-    {
-      char: '指',
-      value: run.behaviorHash ? run.behaviorHash.slice(0, 6) : '—',
-      tone: 'text-[#1D1D1F]',
-      title: run.behaviorHash ? `行为指纹：${run.behaviorHash}` : '行为指纹未记录',
-    },
-    {
-      char: '漂',
-      value: driftVal,
-      tone: driftTone,
-      title:
-        run.driftRate === undefined
-          ? '无同版基线'
-          : `漂移率：${Math.round(run.driftRate * 100)}%`,
-    },
-    {
-      char: '系',
-      value: sysVal,
-      tone: sysTone,
-      title: run.systemFingerprint
-        ? `系统指纹：${run.systemFingerprint}`
-        : '未提供系统指纹',
-    },
-    {
-      char: '模',
-      value: modelVal,
-      tone: modelTone,
-      title: run.responseModel
-        ? `返回模型：${run.responseModel}`
-        : '未返回模型标识',
-    },
-    {
-      char: '延',
-      value:
-        run.mode === 'session_blind' || run.coldTtftMs === undefined
-          ? '—'
-          : `${Math.round(run.coldTtftMs)}ms`,
-      tone: 'text-[#1D1D1F]',
-      title:
-        run.coldTtftMs === undefined
-          ? '无冷启 TTFT 数据'
-          : `冷启 TTFT：${Math.round(run.coldTtftMs)}ms`,
-    },
-    {
-      char: '速',
-      value:
-        run.mode === 'session_blind' || run.tokensPerSec <= 0
-          ? '—'
-          : `${run.tokensPerSec.toFixed(1)}t/s`,
-      tone: 'text-[#1D1D1F]',
-      title:
-        run.mode === 'session_blind'
-          ? '对话盲测不测吞吐'
-          : `输出速度：${run.tokensPerSec.toFixed(1)} tok/s`,
-    },
-  ];
+  const fingerprintValue = run.systemFingerprint ?? '未返回';
+  const fingerprintSub = run.fingerprintChanged ? '与基线不同' : run.systemFingerprint ? '一致' : '—';
+
+  const ttftValue =
+    run.coldTtftMs !== undefined
+      ? formatMs(run.coldTtftMs)
+      : formatMs(run.avgTtftMs || undefined);
+  const tpsSub =
+    run.tokensPerSec > 0 ? `${run.tokensPerSec.toFixed(1)} tok/s` : '—';
+
+  const passedCount = run.probeDetails.filter((p) => p.passed).length;
 
   return (
-    <div className="grid grid-cols-3 min-[640px]:grid-cols-6 divide-x divide-y min-[640px]:divide-y-0 divide-[#E5E5EA] border-t border-[#E5E5EA] bg-[#FAFAFC]">
-      {cells.map((cell) => (
-        <div
-          key={cell.char}
-          title={cell.title}
-          className="px-2.5 py-2 flex flex-col items-center justify-center gap-1 min-w-0"
-        >
-          <span className="inline-flex h-5 w-5 items-center justify-center rounded-[5px] bg-white border border-black/[0.08] text-[11px] font-semibold text-[#6E6E73]">
-            {cell.char}
-          </span>
-          <span
-            className={`font-mono tabular-nums text-[11px] font-medium truncate max-w-full ${cell.tone}`}
-          >
-            {cell.value}
-          </span>
+    <div className="macos-group overflow-hidden">
+      {/* 主视觉：裁决徽章 + 模型名 */}
+      <div className="p-4 flex flex-wrap items-start justify-between gap-3">
+        <div className="space-y-2 min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-2 rounded-[8px] border px-3 py-1 text-[14px] font-semibold tracking-tight ${meta.bg} ${meta.text} ${meta.border}`}
+            >
+              <StatusDot color={meta.dot} size={8} />
+              <span>{meta.label}</span>
+            </span>
+            <PillTag tone="neutral">API 验纯</PillTag>
+            <span className="font-mono text-[13px] font-semibold text-[#1D1D1F] truncate">
+              {run.profileName || run.modelLabel}
+            </span>
+            {run.responseModelChanged ? (
+              <PillTag tone="red">{`返回 ${run.responseModel ?? '变更'}`}</PillTag>
+            ) : null}
+          </div>
+          <p className="text-[12.5px] text-[#6E6E73] leading-relaxed break-words">
+            {run.summary}
+          </p>
         </div>
-      ))}
+
+        <div className="flex items-center gap-4 shrink-0 text-right">
+          <div>
+            <div className="text-[11px] text-[#86868B]">工程题</div>
+            <div className="mt-0.5 font-mono tabular-nums text-[13.5px] font-semibold text-[#1D1D1F]">
+              {passedCount}/{run.probeDetails.length}
+            </div>
+          </div>
+          {!compact ? (
+            <div>
+              <div className="text-[11px] text-[#86868B]">采样时间</div>
+              <div className="mt-0.5 font-mono tabular-nums text-[12px] text-[#6E6E73]">
+                {formatShortTime(run.timestamp)}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </div>
+
+      {/* 20 次短采样 D_JS 散度主进度条 */}
+      <div className="px-4 py-3 border-t border-[#E5E5EA] bg-[#FAFAFC] space-y-2">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="flex items-baseline gap-2">
+            <span className="text-[12px] font-medium text-[#6E6E73]">
+              D<sub>JS</sub> 散度
+            </span>
+            <span className={`font-mono tabular-nums text-[18px] font-semibold leading-none ${tone.text}`}>
+              {jsd === undefined ? '—' : jsd.toFixed(3)}
+            </span>
+            {run.confidenceInterval ? (
+              <span className="font-mono tabular-nums text-[11px] text-[#86868B]">
+                95% [{run.confidenceInterval[0].toFixed(2)}, {run.confidenceInterval[1].toFixed(2)}]
+              </span>
+            ) : null}
+          </div>
+          <div className="font-mono tabular-nums text-[11.5px] text-[#6E6E73] whitespace-nowrap">
+            有效样本 {run.validSampleCount ?? '—'}/{run.sampleCount ?? 20}
+            {run.pValue !== undefined ? ` · p=${run.pValue.toFixed(3)}` : ''}
+          </div>
+        </div>
+
+        <div className="h-[5px] w-full rounded-full bg-[#E5E5EA] overflow-hidden">
+          <div
+            className="h-full rounded-full transition-all duration-300"
+            style={{
+              width: `${clampedJsdPct}%`,
+              backgroundColor: tone.bar,
+            }}
+          />
+        </div>
+      </div>
+
+      {/* 四联纯度核验行 */}
+      <div
+        className={`grid divide-y divide-[#E5E5EA] min-[640px]:divide-y-0 min-[640px]:divide-x border-t border-[#E5E5EA] bg-white ${
+          compact ? 'grid-cols-2' : 'grid-cols-2 min-[640px]:grid-cols-4'
+        }`}
+      >
+        <div className="px-3.5 py-2.5 min-w-0">
+          <div className="text-[11px] text-[#86868B]">推理签名</div>
+          <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+            <StatusDot
+              color={
+                run.thinkingSignature === 'invalid'
+                  ? 'red'
+                  : run.thinkingSignature === 'present'
+                    ? 'green'
+                    : 'blue'
+              }
+              size={6}
+            />
+            <span className="font-mono text-[12px] font-medium text-[#1D1D1F] truncate">
+              {reasoningLabel}
+            </span>
+          </div>
+        </div>
+
+        <div className="px-3.5 py-2.5 min-w-0">
+          <div className="text-[11px] text-[#86868B]">冷热缓存</div>
+          <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+            <StatusDot
+              color={
+                run.cache?.status === 'inconsistent'
+                  ? 'red'
+                  : run.cache?.status === 'hit'
+                    ? 'green'
+                    : 'orange'
+              }
+              size={6}
+            />
+            <span className="text-[12px] font-medium text-[#1D1D1F] truncate">
+              {cacheStatus}
+            </span>
+          </div>
+          <div className="font-mono tabular-nums text-[10.5px] text-[#86868B] truncate mt-0.5">
+            {cacheSub}
+          </div>
+        </div>
+
+        <div className="px-3.5 py-2.5 min-w-0">
+          <div className="text-[11px] text-[#86868B]">系统指纹</div>
+          <div className="mt-0.5 font-mono text-[12px] font-medium text-[#1D1D1F] truncate">
+            {fingerprintValue}
+          </div>
+          <div
+            className={`text-[10.5px] truncate mt-0.5 ${
+              run.fingerprintChanged ? 'text-[#C41E14]' : 'text-[#86868B]'
+            }`}
+          >
+            {fingerprintSub}
+          </div>
+        </div>
+
+        <div className="px-3.5 py-2.5 min-w-0">
+          <div className="text-[11px] text-[#86868B]">TTFT · TPS</div>
+          <div className="mt-0.5 font-mono tabular-nums text-[12px] font-medium text-[#1D1D1F] truncate">
+            {ttftValue}
+          </div>
+          <div className="font-mono tabular-nums text-[10.5px] text-[#86868B] truncate mt-0.5">
+            {tpsSub}
+            {run.cache?.warmTtftMs !== undefined
+              ? ` · 热 ${Math.round(run.cache.warmTtftMs)}ms`
+              : ''}
+          </div>
+        </div>
+      </div>
+
+      {/* 异常信号胶囊 */}
+      {run.signals?.length ? (
+        <div className="px-4 py-2 border-t border-[#E5E5EA] bg-[#FFF8F6] flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-medium text-[#C41E14] mr-0.5">
+            异常信号
+          </span>
+          {run.signals.map((signal) => (
+            <PillTag key={signal} tone="red">
+              {SIGNAL_LABELS[signal]}
+            </PillTag>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -208,7 +532,9 @@ function EngineeringProbesGrid({
   return (
     <div
       className={`grid gap-2.5 ${
-        compact ? 'grid-cols-1 min-[380px]:grid-cols-2' : 'grid-cols-1 min-[600px]:grid-cols-2'
+        compact
+          ? 'grid-cols-1 min-[380px]:grid-cols-2'
+          : 'grid-cols-1 min-[600px]:grid-cols-2'
       }`}
     >
       {run.probeDetails.map((probe) => (
@@ -228,6 +554,7 @@ function EngineeringProbesGrid({
                 <XCircle className="h-3.5 w-3.5 text-[#FF3B30] shrink-0" />
               )}
               <span className="text-[13px] font-semibold text-[#1D1D1F] truncate">
+                {probe.level ? `${probe.level} · ` : ''}
                 {probe.name}
               </span>
             </div>
@@ -246,7 +573,10 @@ function EngineeringProbesGrid({
           </div>
 
           {probe.reason ? (
-            <div className="text-[11.5px] text-[#6E6E73] leading-snug truncate" title={probe.reason}>
+            <div
+              className="text-[11.5px] text-[#6E6E73] leading-snug truncate"
+              title={probe.reason}
+            >
               {probe.reason}
             </div>
           ) : null}
@@ -254,13 +584,6 @@ function EngineeringProbesGrid({
       ))}
     </div>
   );
-}
-
-function formatShortTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(5, 16);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 export function CanaryView({
@@ -372,14 +695,10 @@ export function CanaryView({
     }
   };
 
-  const activePassedCount = activeRun
-    ? activeRun.probeDetails.filter((p) => p.passed).length
-    : 0;
-
   return (
     <div>
       <PageHeader
-        title="会话验毒针"
+        title="模型真身"
         actions={
           <>
             <button
@@ -415,7 +734,7 @@ export function CanaryView({
               className="macos-btn-primary"
             >
               <Play className="h-3 w-3 fill-current" />
-              <span>{running ? '压测中' : '运行探针'}</span>
+              <span>{running ? '采样中' : '运行探针'}</span>
             </button>
           </>
         }
@@ -430,48 +749,22 @@ export function CanaryView({
         </p>
       ) : null}
 
-      {/* 顶部诊断状态卡片 + 2x2 压测题 + 6 项单字指纹格 */}
       {activeRun ? (
-        <div className="space-y-3 mb-4">
-          <div className="macos-group">
-            <div className="px-4 py-3.5 flex flex-wrap items-center justify-between gap-2.5">
-              <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-                <VerdictBadge status={activeRun.status} />
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="font-mono text-[13px] font-semibold text-[#1D1D1F] truncate">
-                      {activeRun.profileName || activeRun.modelLabel}
-                    </span>
-                    <PillTag>
-                      {activeRun.mode === 'session_blind' ? '对话盲测' : 'API'}
-                    </PillTag>
-                  </div>
-                  <div className="text-[11.5px] text-[#6E6E73] truncate max-w-[380px] mt-0.5">
-                    {activeRun.summary}
-                  </div>
-                </div>
+        <div className="space-y-4 mb-4">
+          {activeRun.mode === 'session_blind' ? (
+            <SessionBlindCard run={activeRun} />
+          ) : (
+            <>
+              <ApiVerifyCard run={activeRun} />
+              <div>
+                <GroupSectionTitle
+                  title="工程压测题"
+                  count={activeRun.probeDetails.length}
+                />
+                <EngineeringProbesGrid run={activeRun} />
               </div>
-
-              <div className="flex items-center gap-2 shrink-0 text-right">
-                <span className="font-mono tabular-nums text-[12px] text-[#6E6E73]">
-                  {activePassedCount}/{activeRun.probeDetails.length} 通过
-                </span>
-                <span className="font-mono tabular-nums text-[11px] text-[#86868B]">
-                  {formatShortTime(activeRun.timestamp)}
-                </span>
-              </div>
-            </div>
-
-            <SixCharFingerprintGrid run={activeRun} />
-          </div>
-
-          <div>
-            <GroupSectionTitle
-              title="工程压测题"
-              count={activeRun.probeDetails.length}
-            />
-            <EngineeringProbesGrid run={activeRun} />
-          </div>
+            </>
+          )}
         </div>
       ) : null}
 
@@ -529,23 +822,32 @@ export function CanaryView({
             <EmptyStateRow text="暂无历史记录" />
           ) : (
             <>
-              <div className="macos-row h-[34px] px-4 bg-[#FAFAFC] grid grid-cols-[minmax(0,1.2fr)_140px_60px_68px_20px] items-center gap-2 text-[11px] font-medium text-[#86868B]">
+              <div className="macos-row h-[34px] px-4 bg-[#FAFAFC] grid grid-cols-[minmax(0,1fr)_104px_62px_16px] min-[640px]:grid-cols-[minmax(0,1.25fr)_116px_68px_56px_64px_16px] items-center gap-2 text-[11px] font-medium text-[#86868B] whitespace-nowrap">
                 <span>模型 / 方式</span>
-                <span>状态</span>
-                <span className="text-right">压测</span>
-                <span className="text-right">冷启</span>
+                <span>裁决</span>
+                <span className="text-right">散度 / 漂移</span>
+                <span className="hidden min-[640px]:block text-right">题数</span>
+                <span className="hidden min-[640px]:block text-right">冷启</span>
                 <span />
               </div>
 
               {orderedHistory.map((run) => {
-                const modeText = run.mode === 'session_blind' ? '盲测' : 'API';
+                const modeText = run.mode === 'session_blind' ? '会话' : 'API';
                 const passedCount = run.probeDetails.filter((p) => p.passed).length;
+                const metricText =
+                  run.mode === 'session_blind'
+                    ? run.driftRate === undefined
+                      ? '—'
+                      : run.driftRate.toFixed(2)
+                    : run.jsd === undefined
+                      ? '—'
+                      : run.jsd.toFixed(3);
                 return (
                   <button
                     key={run.runId}
                     type="button"
                     onClick={() => setSelectedRun(run)}
-                    className="macos-row macos-row-indented w-full h-[50px] px-4 grid grid-cols-[minmax(0,1.2fr)_140px_60px_68px_20px] items-center gap-2 text-left hover:bg-black/[0.025] transition-colors"
+                    className="macos-row macos-row-indented w-full h-[50px] px-4 grid grid-cols-[minmax(0,1fr)_104px_62px_16px] min-[640px]:grid-cols-[minmax(0,1.25fr)_116px_68px_56px_64px_16px] items-center gap-2 text-left hover:bg-black/[0.025] transition-colors whitespace-nowrap"
                   >
                     <span className="flex items-center gap-2 min-w-0">
                       <StatusDot color={canaryStatusToDot(run.status)} size={8} />
@@ -555,15 +857,19 @@ export function CanaryView({
                       <PillTag>{modeText}</PillTag>
                     </span>
 
-                    <span className="min-w-0">
-                      <VerdictBadge status={run.status} compact />
+                    <span className="min-w-0 truncate">
+                      <CompactVerdictBadge run={run} />
                     </span>
 
                     <span className="font-mono tabular-nums text-[12px] text-[#1D1D1F] text-right">
+                      {metricText}
+                    </span>
+
+                    <span className="hidden min-[640px]:block font-mono tabular-nums text-[12px] text-[#6E6E73] text-right">
                       {passedCount}/{run.probeDetails.length}
                     </span>
 
-                    <span className="font-mono tabular-nums text-[12px] text-[#6E6E73] text-right">
+                    <span className="hidden min-[640px]:block font-mono tabular-nums text-[12px] text-[#6E6E73] text-right">
                       {run.coldTtftMs === undefined
                         ? '—'
                         : `${Math.round(run.coldTtftMs)}ms`}
@@ -592,30 +898,20 @@ export function CanaryView({
         onClose={() => setSelectedRun(null)}
       >
         {selectedRun ? (
-          <>
-            <div className="macos-group overflow-hidden">
-              <div className="p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <VerdictBadge status={selectedRun.status} compact />
-                  <PillTag>
-                    {selectedRun.mode === 'session_blind' ? '对话盲测' : 'API'}
-                  </PillTag>
-                </div>
-                <div className="text-[12.5px] text-[#1D1D1F] leading-snug">
-                  {selectedRun.summary}
-                </div>
+          selectedRun.mode === 'session_blind' ? (
+            <SessionBlindCard run={selectedRun} compact />
+          ) : (
+            <>
+              <ApiVerifyCard run={selectedRun} compact />
+              <div>
+                <GroupSectionTitle
+                  title="工程压测题"
+                  count={selectedRun.probeDetails.length}
+                />
+                <EngineeringProbesGrid run={selectedRun} compact />
               </div>
-              <SixCharFingerprintGrid run={selectedRun} />
-            </div>
-
-            <div>
-              <GroupSectionTitle
-                title="工程压测题"
-                count={selectedRun.probeDetails.length}
-              />
-              <EngineeringProbesGrid run={selectedRun} compact />
-            </div>
-          </>
+            </>
+          )
         ) : null}
       </SlideDrawer>
 

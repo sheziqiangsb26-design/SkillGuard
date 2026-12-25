@@ -11,6 +11,7 @@ export function getPaths() {
   return {
     home, audit, canary,
     quarantine: join(home, 'quarantine'),
+    reports: join(home, 'reports'),
     lessons: join(home, 'lessons.jsonl'),
     backups: join(home, 'backups'),
     config: join(home, 'config.json'),

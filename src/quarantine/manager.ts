@@ -6,10 +6,11 @@ import { quarantineItemSchema } from '../core/api-contract.ts';
 import { LocalError } from '../core/local-error.ts';
 import { getPaths, pathKey } from '../core/paths.ts';
 import { atomicWrite, checkedPath, ensureDir, locked, readOptional, within } from '../core/storage.ts';
-import type { QuarantineItem, ScanReport, SubSkill } from '../core/types.ts';
+import type { QuarantineItem, RuleHit, ScanReport, SubSkill } from '../core/types.ts';
 import { scanSkillDir } from '../scanner/index.ts';
+import { assetKind, hashAsset, isStaticFile } from '../scanner/assets.ts';
 import { checkBundleDependencies, discoverBundle, hasManifest, skillPath } from './bundle.ts';
-import { copyTree, importSource, safeName } from './import.ts';
+import { copyTree, importSource, maxPackageDepth, packageBudget, safeName } from './import.ts';
 
 const stamp = z.strictObject({
   path: z.string().refine(path => !isAbsolute(path) && !path.split(/[\\/]/).includes('..')),
@@ -25,20 +26,28 @@ export type TrustEntry = z.infer<typeof registrySchema>[number];
 
 // Same ordered full-byte digest as a single scan, without rule execution or
 // reading unrelated siblings. Directory stamps also detect new children.
-function treeSnapshot(path: string) {
+function treeSnapshot(path: string, assetHits?: RuleHit[]) {
   const hash = createHash('sha256');
   const stamps: z.infer<typeof stamp>[] = [];
-  let bytesRead = 0;
+  const budget = packageBudget();
   function visit(path: string, file: string) {
     const stat = lstatSync(path);
     const directory = stat.isDirectory();
     if (!directory && (!stat.isFile() || stat.nlink > 1)) throw new LocalError('安装目录含有不安全链接（link）。');
-    if (stamps.length > 4096 || file.split('/').length > 33) throw new LocalError('安装目录的条目数或深度超过上限。');
+    if (file) budget.entry();
+    if (file.split('/').length > maxPackageDepth + Number(!directory)) throw new LocalError('安装目录的深度超过上限。');
     stamps.push({ path: file, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, directory });
     if (directory) {
       for (const name of readdirSync(path).sort()) visit(join(path, name), file ? file + '/' + name : name);
     } else {
-      if ((bytesRead += stat.size) > 64 * 1024 * 1024) throw new LocalError('安装目录超过 64 MiB。');
+      budget.bytes(stat.size);
+      budget.file(isStaticFile(file, path));
+      if (assetHits && assetKind(file)) {
+        hash.update(JSON.stringify([file, stat.size]));
+        const hit = hashAsset(path, file, stat.size, hash);
+        if (hit) assetHits.push(hit);
+        return;
+      }
       const bytes = readFileSync(path);
       if (bytes.length !== stat.size) throw new LocalError('文件在校验期间发生变化。');
       hash.update(JSON.stringify([file, bytes.length])).update(bytes);
@@ -97,7 +106,6 @@ export function getQuarantineItem(id: string): QuarantineItem {
   const skills = item.subSkills ?? [];
   if (new Set(skills.map(skill => skill.subId)).size !== skills.length ||
       new Set(skills.map(skill => canonicalName(skill.relPath))).size !== skills.length ||
-      new Set(skills.map(skill => canonicalName(skill.name))).size !== skills.length ||
       skills.some(skill => skill.report.skillName !== skill.name)) {
     throw new LocalError('合集子技能元数据不一致。');
   }
@@ -124,15 +132,18 @@ const ratings = ['danger', 'caution', 'good', 'excellent'] as const;
 export const isDangerousReport = (report: ScanReport) =>
   report.rating === 'danger' || report.hits.some(hit => hit.isRedline);
 
-function bundleReport(id: string, payload: string, sha256: string, skills: SubSkill[]): ScanReport {
+function bundleReport(id: string, payload: string, sha256: string, skills: SubSkill[], sharedHits: RuleHit[]): ScanReport {
   const worst = skills.reduce((a, b) => ratings.indexOf(a.report.rating) <= ratings.indexOf(b.report.rating) ? a : b).report;
+  const securityScore = Math.min(...skills.map(skill => skill.report.securityScore));
   return {
     id, sha256, skillName: '合集', sourcePath: payload, scannedAt: new Date().toISOString(),
-    rating: worst.rating, securityScore: Math.min(...skills.map(skill => skill.report.securityScore)),
+    rating: sharedHits.length ? 'danger' : worst.rating, securityScore: sharedHits.length ? Math.min(35, securityScore) : securityScore,
     efficiencyScore: Math.min(...skills.map(skill => skill.report.efficiencyScore)),
     estimatedTokens: skills.reduce((sum, skill) => sum + skill.report.estimatedTokens, 0),
-    hits: skills.flatMap(skill => skill.report.hits.map(hit => ({ ...hit, file: skill.relPath + '/' + hit.file }))),
-    summaryPoints: worst.summaryPoints, quarantined: true, tokenCost: 0,
+    hits: [...sharedHits, ...skills.flatMap(skill => skill.report.hits.map(hit => ({ ...hit, file: skill.relPath + '/' + hit.file })))],
+    outboundDomains: [...new Set(skills.flatMap(skill => skill.report.outboundDomains ?? []))].sort(),
+    summaryPoints: sharedHits.length ? [...new Set(sharedHits.map(hit => hit.plainReason))].slice(0, 3) : worst.summaryPoints,
+    quarantined: true, tokenCost: 0,
   };
 }
 
@@ -162,17 +173,16 @@ export async function fetchToQuarantine(source: string): Promise<QuarantineItem>
       const report = scan(payload);
       item = { ...base, kind: 'single', sha256: report.sha256, skillName: report.skillName, report };
     } else {
-      const sha256 = treeSnapshot(payload).sha256;
+      const assetHits: RuleHit[] = [];
+      const sha256 = treeSnapshot(payload, assetHits).sha256;
       const subSkills = discoverBundle(payload).map(({ dir, relPath }): SubSkill => {
-        checkBundleDependencies(dir);
+        checkBundleDependencies(dir, payload);
         const report = scan(dir, true);
         return { subId: randomUUID(), name: report.skillName, relPath, report, status: 'quarantined' };
       });
-      if (new Set(subSkills.map(skill => canonicalName(skill.name))).size !== subSkills.length) {
-        throw new LocalError('合集存在重名子技能。');
-      }
       if (treeSnapshot(payload).sha256 !== sha256) throw new LocalError('合集载荷在扫描期间发生变化（changed）。');
-      const report = bundleReport(id, payload, sha256, subSkills);
+      const sharedHits = assetHits.filter(hit => !subSkills.some(skill => hit.file.startsWith(skill.relPath + '/')));
+      const report = bundleReport(id, payload, sha256, subSkills, sharedHits);
       item = { ...base, kind: 'bundle', sha256, skillName: report.skillName, report, subSkills };
     }
     save(item);
@@ -185,10 +195,12 @@ export async function fetchToQuarantine(source: string): Promise<QuarantineItem>
 
 function findSubSkill(item: QuarantineItem, selection: string | undefined) {
   const skills = item.subSkills ?? [];
-  const selected = skills.find(skill => skill.subId === selection) ??
-    skills.find(skill => canonicalName(skill.name) === canonicalName(selection ?? ''));
-  if (!selected) throw new LocalError('请提供合集内有效的子技能编号或名称。');
-  return selected;
+  const byId = skills.find(skill => skill.subId === selection);
+  if (byId) return byId;
+  const names = skills.filter(skill => canonicalName(skill.name) === canonicalName(selection ?? ''));
+  if (names.length > 1) throw new LocalError('合集内有同名子技能，请指定 UUID。');
+  if (!names.length) throw new LocalError('请提供合集内有效的子技能编号或名称。');
+  return names[0];
 }
 
 function verifiedSkill(payload: string, expected: ScanReport, sub?: SubSkill) {
@@ -197,7 +209,7 @@ function verifiedSkill(payload: string, expected: ScanReport, sub?: SubSkill) {
   if (report.sha256 !== expected.sha256 || report.skillName !== expected.skillName) {
     throw new LocalError('隔离区载荷已发生变化（changed）。');
   }
-  if (sub) checkBundleDependencies(directory);
+  if (sub) checkBundleDependencies(directory, payload);
   return { directory, report, dangerous: isDangerousReport(report) || isDangerousReport(expected) };
 }
 
@@ -225,11 +237,14 @@ export function approve(id: string, targetDir: string, options: { force?: boolea
       throw new LocalError('安装目标目录不安全。');
     }
     const previous = readTrustRegistry();
+    const occupiedNames = new Set(existsSync(target) ? readdirSync(target).map(canonicalName) : []);
     const installedPaths = sources.map(({ report }) => {
       const name = safeName(report.skillName);
       if (name.startsWith('.') || /^(?:hooks|startup|authorized_keys)$/i.test(name)) throw new LocalError('技能名称不适合直接安装。');
       const path = checkedPath(join(target, name));
-      if (within(home, path) || existsSync(path)) throw new LocalError('安装目标已存在或不可用。');
+      const key = canonicalName(name);
+      if (within(home, path) || occupiedNames.has(key) || existsSync(path)) throw new LocalError('安装目标已存在或不可用。');
+      occupiedNames.add(key);
       if (previous.some(entry => pathKey(entry.installedPath) === pathKey(path))) throw new LocalError('安装目标已有信任记录。');
       return path;
     });

@@ -10,8 +10,9 @@ import type { DistillRuleCard } from '../core/types.ts';
 import { getQuarantinePayloadForDistill } from '../quarantine/manager.ts';
 import { scanRuleText, type ScanOptions } from '../scanner/index.ts';
 import { estimateTokens } from '../scanner/bloat.ts';
-import { analyzeSkills, distillLimit, distillSelection, managedBegin as begin, managedEnd as end, managedRuleBytes } from './extractor.ts';
-import { selectSkillLessons, withLessonPromotion } from './lessons.ts';
+import { analyzeSkills, distillLimit, distillSelection, managedBegin as begin, managedEnd as end, managedRuleBytes,
+  mergeConversationRules } from './extractor.ts';
+import { cleanDraft, draftLessons, equivalentRules, selectSkillLessons, withDraftPromotion, withLessonPromotion } from './lessons.ts';
 
 const payloadName = 'distill-original';
 const stampPattern = /^\d{8}-\d{6}(?:-\d+)?$/;
@@ -32,17 +33,37 @@ function targetFile(path: string) {
   return target;
 }
 
-function prepare(cards: DistillRuleCard[], target: string, original: Buffer | undefined) {
-  const text = original?.toString('utf8') ?? '';
-  if (original && (!original.equals(Buffer.from(text)) || text.includes('\0'))) {
-    throw new LocalError('目标文档需要使用 UTF-8 文本格式。');
+function managedBlock(text: string) {
+  if (!text.includes(begin) && !text.includes(end)) return;
+  const opening = [...text.matchAll(/^\ufeff?[ \t]*<!-- skillguard:rules:begin -->[ \t]*(?:\r\n|\n|\r|$)/gm)];
+  const closing = [...text.matchAll(/^[ \t]*<!-- skillguard:rules:end -->[ \t]*(?=\r\n|\n|\r|$)/gm)];
+  if (opening.length !== 1 || closing.length !== 1 ||
+      text.indexOf(begin) !== text.lastIndexOf(begin) || text.indexOf(end) !== text.lastIndexOf(end) ||
+      opening[0].index + opening[0][0].length > closing[0].index) {
+    throw new LocalError('托管区块标记有误，请检查起止位置。');
   }
+  const start = opening[0].index + opening[0][0].length, finish = closing[0].index;
+  return { start, finish, body: text.slice(start, finish).replace(/\r\n?/g, '\n').trim() };
+}
+
+const managed = (content: string) => [begin, ...(content ? [content] : []), end, ''].join('\n');
+
+function prepare(cards: DistillRuleCard[], target: string, original: Buffer | undefined, conversation = false) {
+  const text = original?.toString('utf8') ?? '';
+  if (original && (!original.equals(Buffer.from(text)) || text.includes('\0'))) throw new LocalError('目标文档需要使用 UTF-8 文本格式。');
   const eol = text.match(/\r\n|\n|\r/)?.[0] ?? '\n';
   const content = cards.map(card => card.content.trim()).filter(Boolean).join('\n\n');
+  const managedMarkdown = managed(content);
+  const estimatedTokens = estimateTokens(managedMarkdown);
   if (content.includes(begin) || content.includes(end)) throw new LocalError('规则卡片不能包含托管标记。');
-  if (managedRuleBytes(content) > distillLimit) throw new DistillRefusal('托管规则连同标记超过 600 词元预算。');
-  if (scanRuleText(content).some(hit => hit.category !== 'R7_BLOAT')) throw new DistillRefusal('合成规则未通过二次安检。');
+  if ((conversation ? estimatedTokens : managedRuleBytes(content)) > distillLimit) {
+    throw new DistillRefusal('托管规则连同标记超过 600 词元预算。');
+  }
+  if (scanRuleText(content).some(hit => conversation ? hit.isRedline : hit.category !== 'R7_BLOAT')) {
+    throw new DistillRefusal('合成规则未通过二次安检。');
+  }
   const body = content.replace(/\r\n?|\n/g, eol);
+  const previous = managedBlock(text);
   let output: string;
   if (!original && basename(target).toLowerCase() === 'skill.md') {
     const name = cards[0]?.sourceSkill.toLowerCase().replace(/[^a-z0-9]+/g, '-')
@@ -50,22 +71,15 @@ function prepare(cards: DistillRuleCard[], target: string, original: Buffer | un
     output = ['---', 'name: ' + name, 'description: Selected rules for ' + name + '.', '---', '', body]
       .join(eol).trimEnd() + eol;
   } else {
-    const opening = [...text.matchAll(/^\ufeff?[ \t]*<!-- skillguard:rules:begin -->[ \t]*(?:\r\n|\n|\r|$)/gm)];
-    const closing = [...text.matchAll(/^[ \t]*<!-- skillguard:rules:end -->[ \t]*(?=\r\n|\n|\r|$)/gm)];
-    if (text.includes(begin) || text.includes(end)) {
-      if (opening.length !== 1 || closing.length !== 1 ||
-          text.indexOf(begin) !== text.lastIndexOf(begin) || text.indexOf(end) !== text.lastIndexOf(end) ||
-          opening[0].index + opening[0][0].length > closing[0].index) {
-        throw new LocalError('托管区块标记有误，请检查起止位置。');
-      }
-      output = text.slice(0, opening[0].index + opening[0][0].length) +
-        (body ? body + eol : '') + text.slice(closing[0].index);
+    if (previous) {
+      output = text.slice(0, previous.start) + (body ? body + eol : '') + text.slice(previous.finish);
     } else {
       const separator = text && text !== '\ufeff' && !/[\r\n]$/.test(text) ? eol : '';
       output = text + separator + [begin, ...(body ? [body] : []), end, ''].join(eol);
     }
   }
-  return { output, estimatedTokens: estimateTokens([begin, content, end].join('\n')) };
+  const before = previous && managed(scanRuleText(previous.body).some(hit => hit.isRedline) ? '[旧规则含红线，已隐藏]' : previous.body);
+  return { output, estimatedTokens, managedMarkdown, reviewDiff: unifiedDiff(basename(target), before, managedMarkdown) };
 }
 
 function unifiedDiff(path: string, original: string | undefined, output: string) {
@@ -99,12 +113,16 @@ function planHash(target: string, original: Buffer | undefined, output: string, 
   return digest(Buffer.from(JSON.stringify([target, original ? digest(original) : null, output, sourceHash ?? null])));
 }
 
+function previewSelection(target: string, original: Buffer | undefined, { cards, sourceHash, conversation }: Selection) {
+  const { output, ...preview } = prepare(cards, target, original, conversation);
+  return { ...preview, diff: unifiedDiff(target, original?.toString('utf8'), output), targetPath: target,
+    previewHash: planHash(target, original, output, sourceHash) };
+}
+
 export function previewDistill(cards: DistillRuleCard[], targetPath: string, sourceHash?: string) {
   const target = targetFile(targetPath);
-  const original = readOptional(target);
-  const { output, estimatedTokens } = prepare(cards, target, original);
-  return { diff: unifiedDiff(target, original?.toString('utf8'), output), targetPath: target, estimatedTokens,
-    previewHash: planHash(target, original, output, sourceHash) };
+  const { diff, estimatedTokens, previewHash } = previewSelection(target, readOptional(target), { cards, sourceHash });
+  return { diff, targetPath: target, estimatedTokens, previewHash };
 }
 
 function backup(target: string, original: Buffer | undefined, written: Buffer | undefined) {
@@ -132,14 +150,15 @@ function backup(target: string, original: Buffer | undefined, written: Buffer | 
 interface Selection {
   cards: DistillRuleCard[];
   sourceHash?: string;
+  conversation?: boolean;
 }
 
-function writeSelection(targetPath: string, selection: () => Selection, previewHash?: string, commit?: () => void) {
+function writeSelection(targetPath: string, selection: (original: Buffer | undefined) => Selection, previewHash?: string, commit?: () => void) {
   const target = targetFile(targetPath);
   return locked(target, () => {
     const original = readOptional(target);
-    const { cards, sourceHash } = selection();
-    const { output } = prepare(cards, target, original);
+    const { cards, sourceHash, conversation } = selection(original);
+    const { output } = prepare(cards, target, original, conversation);
     if (previewHash !== undefined && planHash(target, original, output, sourceHash) !== previewHash) {
       throw new DistillRefusal('来源或目标已变化，请重新生成预览并确认。');
     }
@@ -223,6 +242,8 @@ export interface DistillSources {
   subSkill?: string;
   lessonIds?: string[];
   selectedRuleIds?: string[];
+  skillName?: string;
+  draftRules?: string[];
 }
 
 interface DistillOptions extends ScanOptions {
@@ -252,18 +273,56 @@ function checkedSelection(result: ReturnType<typeof analyzeDistillSources>, inpu
   return selection;
 }
 
+function conversationSelection(input: DistillSources, draft: ReturnType<typeof cleanDraft>,
+  pool: ReturnType<typeof draftLessons>, original: Buffer | undefined, options: DistillOptions) {
+  const current = managedBlock(original?.toString('utf8') ?? '')?.body ?? '';
+  const analysis = input.skillDirs || input.quarantineId || input.subSkill !== undefined ?
+    analyzeDistillSources(input, options, pool.selected) : undefined;
+  if (analysis?.unsafe) throw new DistillRefusal('源技能含红线，已停止合并。');
+  const skillRules = analysis?.cards.filter(card => card.bucket === 'keep' && !card.id.startsWith('lesson-'))
+    .map(card => card.content) ?? [];
+  const { managedText, conflicts, retained, unresolved } = mergeConversationRules(current, draft.rules,
+    [...pool.selected, ...pool.history].map(lesson => lesson.rule), skillRules);
+  const sourceHash = digest(Buffer.from(JSON.stringify([draft, analysis?.sourceHash, pool])));
+  const selection = { conversation: true, sourceHash, cards: [{
+    id: 'conversation', sourceSkill: draft.skillName, bucket: 'keep' as const, title: '用户确认的纠偏',
+    content: managedText, estimatedTokens: estimateTokens(managedText), reason: '来自当前对话和当前项目。',
+  }] };
+  return { selection, conflicts, unresolved, retained };
+}
+
 export function previewDistillFromSources(input: DistillSources, targetPath?: string, options: DistillOptions = {}) {
   const cwd = options.cwd ?? process.cwd();
-  const target = options.mcpMode ? managedTarget(cwd, targetPath) : projectTarget(cwd, targetPath);
+  const target = options.mcpMode || input.draftRules ? managedTarget(cwd, targetPath) : projectTarget(cwd, targetPath);
+  if (input.draftRules) {
+    const draft = cleanDraft(input.skillName ?? '', input.draftRules);
+    const original = readOptional(target);
+    const { selection, conflicts, unresolved } = conversationSelection(input, draft,
+      draftLessons(cwd, draft.skillName, input.lessonIds), original, options);
+    return { ...previewSelection(target, original, selection), conflicts, unresolved };
+  }
   const analysis = analyzeDistillSources(input, options);
   const cards = checkedSelection(analysis, input, false);
-  return { ...previewDistill(cards, target, analysis.sourceHash), analysis };
+  return { ...previewSelection(targetFile(target), readOptional(target), { cards, sourceHash: analysis.sourceHash }), analysis, conflicts: [],
+    unresolved: analysis.cards.some(card => card.bucket === 'conflict') };
 }
 
 export function applyDistillFromSources(input: DistillSources, targetPath?: string,
   options: DistillOptions & { previewHash?: string } = {}) {
   const cwd = options.cwd ?? process.cwd();
-  const target = options.mcpMode ? managedTarget(cwd, targetPath) : projectTarget(cwd, targetPath);
+  const target = options.mcpMode || input.draftRules ? managedTarget(cwd, targetPath) : projectTarget(cwd, targetPath);
+  if (input.draftRules) {
+    if (!options.previewHash) throw new DistillRefusal('经验晋升需要先确认规则预览。');
+    const draft = cleanDraft(input.skillName ?? '', input.draftRules);
+    return withDraftPromotion(draft, cwd, input.lessonIds, (pool, commit) => writeSelection(target, original => {
+      const plan = conversationSelection(input, draft, pool, original, options);
+      if (plan.unresolved) throw new DistillRefusal('草案中同一设置存在异值，请选择一条后重新预览。');
+      if (pool.selected.some(lesson => !plan.retained.some(rule => equivalentRules(rule, lesson.rule)))) {
+        throw new DistillRefusal('有已选经验未进入规则，请调整选择后重新预览。');
+      }
+      return plan.selection;
+    }, options.previewHash, commit));
+  }
   function apply(lessons?: SkillLesson[], commit?: () => void) {
     return writeSelection(target, () => {
       const result = analyzeDistillSources(input, options, lessons);

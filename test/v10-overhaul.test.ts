@@ -99,7 +99,7 @@ test('a text-only MCP host solves all four blind probes and submits a valid diff
     const first = (reply.content as Array<{ type: string; text: string }>)[0];
     assert.equal(first.type, 'text');
     const data = JSON.parse(first.text) as { challengeId: string; expiresAt: string; instructions: string; prompts: Array<{ id: string; name: string; prompt: string }> };
-    assert.deepEqual(Object.keys(data).sort(), ['challengeId', 'expiresAt', 'instructions', 'prompts']);
+    assert.deepEqual(Object.keys(data).sort(), ['challengeId', 'expiresAt', 'instructions', 'knowledgeAnchors', 'ledgerAudit', 'prompts', 'syntaxPrompt']);
     assert.deepEqual((reply.structuredContent as { result: unknown }).result, data);
     assert.equal(data.prompts.length, 4);
     assert.match(data.prompts[3].prompt, /Original file:\nexport function/);
@@ -110,12 +110,12 @@ test('a text-only MCP host solves all four blind probes and submits a valid diff
     const answers = Object.fromEntries(prompts.map(probe => [probe.id, solveCanary(probe, context)]));
     if (corrupt) answers['unified-diff'] = answers['unified-diff'].replace(/\+\+\+ b\/\S+/, '+++ b/elsewhere.ts');
     const reply = await client.callTool({ name: 'submit_session_canary', arguments: { challengeId, answers, modelLabel: 'text-only' } });
-    const { result: score } = reply.structuredContent as { result: { totalScore: number; status: string } };
-    assert.equal(score.totalScore, corrupt ? 75 : 100);
+    const { result: score } = reply.structuredContent as { result: { tier: string; status: string } };
+    assert.equal(score.tier, corrupt ? 'Tier-B' : 'Tier-A');
     assert.equal(score.status, corrupt ? 'drift' : 'normal');
     const text = (reply.content as Array<{ text: string }>)[0].text;
-    assert.match(text, corrupt ? /DRIFT · 长会话退化，建议新开窗口/ : /PASS/);
-    assert.doesNotMatch(text, /快捷|DOWNGRADED/);
+    assert.match(text, corrupt ? /Tier-B 轻微退化/ : /Tier-A 旗舰稳定/);
+    assert.doesNotMatch(text, /快捷|100\/100/);
   }
 });
 
@@ -125,7 +125,8 @@ test('legacy probe history is readable and does not act as a new engineering bas
   const probeDetails = canaryProbes.map(probe => gradeProbe(probe, solveCanary(probe)));
   const baseline = recordCanary({ modelLabel, mode: 'api', probeDetails, tokensPerSec: 0, systemFingerprint: 'fp_original' });
   const { suiteVersion: _, ...old } = baseline;
-  const legacy = { ...old, probeDetails: [...probeDetails, ...probeDetails] };
+  const legacy = { ...old, status: 'normal', totalScore: 100,
+    probeDetails: [...probeDetails, ...probeDetails].map(({ level: _level, ...probe }) => ({ ...probe, score: 1 })) };
   put(getPaths().canaryHistory, JSON.stringify(legacy) + '\n');
   assert.deepEqual(loadCanaryHistory(), [legacy]);
   const wrong = canaryProbes.map(probe => gradeProbe(probe, 'wrong'));
@@ -134,11 +135,8 @@ test('legacy probe history is readable and does not act as a new engineering bas
       systemFingerprint: 'fp_other' }).status, 'drift');
   }
   assert.equal(recordCanary({ modelLabel, mode: 'api', probeDetails, tokensPerSec: 0,
-    systemFingerprint: 'fp_original' }).status, 'normal');
-  const abnormal = () => recordCanary({ modelLabel, mode: 'api', probeDetails: wrong, tokensPerSec: 0,
-    systemFingerprint: 'fp_other' });
-  assert.equal(abnormal().status, 'drift');
-  assert.equal(abnormal().status, 'suspected_downgrade');
+    systemFingerprint: 'fp_original', sampleCount: 20, validSampleCount: 20,
+    sampleCounts: Array.from({ length: 4 }, () => [5, 0, 0]) }).status, 'baseline_created');
 });
 
 test('manifest-first bundles keep dangerous sub-skills isolated while REST, MCP and CLI select safe nested skills', async t => {
@@ -167,7 +165,8 @@ test('manifest-first bundles keep dangerous sub-skills isolated while REST, MCP 
   const mcp = await handleToolCall('check_quarantine', { id: item.id });
   const summary = String(mcp.structuredContent?.summaryText);
   assert.ok(summary.includes(safe.subId) && summary.includes(caution.subId));
-  assert.doesNotMatch(JSON.stringify(mcp), /static-sample|do not mention|skills\/layout\/columns/);
+  assert.match(summary, /extra\/skills\/layout\/columns/);
+  assert.doesNotMatch(JSON.stringify(mcp), /static-sample|do not mention/);
 
   const input = { quarantineId: item.id, subSkill: safe.subId, targetPath: './AGENTS.md' };
   const preview = await request('preview', input);
@@ -196,7 +195,7 @@ test('manifest-first bundles keep dangerous sub-skills isolated while REST, MCP 
     [['captions', 'approved'], ['columns', 'approved'], ['static-sample', 'quarantined']]);
 });
 
-test('bundle traversal rejects cross-subtree links, duplicate names, and unsafe source size', async t => {
+test('bundle traversal rejects cross-subtree links and unsafe size, and disambiguates names by UUID', async t => {
   const root = sandbox(t);
   const cross = join(root, 'cross');
   put(join(cross, 'plugin.json'), '{"skills":["./skills/nested"]}');
@@ -206,7 +205,10 @@ test('bundle traversal rejects cross-subtree links, duplicate names, and unsafe 
   const duplicates = join(root, 'duplicates');
   addSkill(join(duplicates, 'one'), 'same');
   addSkill(join(duplicates, 'two'), 'Same');
-  await assert.rejects(fetchToQuarantine(duplicates), /重名子技能/);
+  const item = await fetchToQuarantine(duplicates);
+  const target = join(root, 'installed');
+  assert.throws(() => approve(item.id, target, { subSkills: ['same'] }), /UUID/);
+  assert.throws(() => approve(item.id, target, { subSkills: item.subSkills!.map(sub => sub.subId) }), /安装目标/);
   const linked = join(root, 'linked');
   addSkill(join(linked, 'nested'), 'linked');
   symlinkSync(join(cross, 'skills'), join(linked, 'alias'), 'junction');
@@ -215,8 +217,8 @@ test('bundle traversal rejects cross-subtree links, duplicate names, and unsafe 
   addSkill(tooLarge, 'oversized');
   const large = put(join(tooLarge, 'asset.bin'), '');
   truncateSync(large, 64 * 1024 * 1024 + 1);
-  await assert.rejects(fetchToQuarantine(tooLarge), /64 MiB/);
-  assert.deepEqual(readdirSync(getPaths().quarantine), []);
+  await assert.rejects(fetchToQuarantine(tooLarge), /16 MiB/);
+  assert.deepEqual(readdirSync(getPaths().quarantine), [item.id]);
 });
 
 test('a failed second bundle installation removes all partially installed paths and leaves trust and metadata intact', async t => {
@@ -255,6 +257,7 @@ test('lessons reject unsafe notes, isolate projects, merge similar rules, resolv
   }
   assert.deepEqual(listSkillLessons({ cwd: project }), []);
   const first = await request('recordLesson', { skillName, rule, context: '插图导出' });
+  assert.equal(first.status, 'ready');
   const similar = await request('recordLesson', { skillName, rule: '导出论文插图时将图例字号统一固定为 10pt。' });
   assert.equal(similar.id, first.id);
   assert.equal(similar.hitCount, 2);

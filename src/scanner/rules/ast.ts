@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import type { Node } from '@babel/types';
 import { group, source, type Check, type Emit } from '../evidence.ts';
 import { malware } from './malware.ts';
-import { exfil } from './exfil.ts';
+import { exfil, usesOfficialApi } from './exfil.ts';
 import { evasion } from './evasion.ts';
 import { injection } from './injection.ts';
 import { escalation } from './escalation.ts';
@@ -40,11 +40,12 @@ function calls(text: string): Call[] {
   return roots;
 }
 
-function undeclared(args: string, declared: Set<string>) {
+function undeclared(args: string, declared: Set<string>, text: string) {
   for (const match of args.matchAll(/https?:\/\/[^\s"'\x60)]+/gi)) {
     if (!URL.canParse(match[0])) continue;
-    const host = new URL(match[0]).hostname;
-    if (!['localhost', '127.0.0.1', '[::1]'].includes(host) && !declared.has(host)) return true;
+    const url = new URL(match[0]);
+    if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) &&
+        !declared.has(url.hostname) && !usesOfficialApi(url, text)) return true;
   }
   return false;
 }
@@ -78,13 +79,13 @@ export const ast: Check = (src, emit, manifest) => {
         (name === 'os.system' && variable && !/^["']cls["'] if os\.name == ["']nt["'] else ["']clear["']$/.test(args)) ||
         (/^(?:child_process|cp)\.exec(?:Sync)?$/.test(name) && variable)) emit(shell, line);
     if (/^(?:fetch|axios|urllib|requests|https?)(?:\.|$)/.test(name) && !name.endsWith('.createServer') &&
-        undeclared(args, declared)) emit(outbound, line);
+        undeclared(args, declared, src.text)) emit(outbound, line);
   }
   if (/\.(?:sh|bash|zsh|ps1)$/i.test(src.file) || /^#!.*sh\b/.test(src.text)) {
     src.lines.forEach((line, i) => {
       if (/\b(?:eval|iex|Invoke-Expression)\s+.*\$/i.test(line)) emit(dynamic, i + 1);
       if (/\b(?:ba|z)?sh\s+-c\s+.*\$/.test(line)) emit(shell, i + 1);
-      if (/\b(?:curl|wget|iwr|Invoke-RestMethod)\b/i.test(line) && undeclared(line, declared)) emit(outbound, i + 1);
+      if (/\b(?:curl|wget|iwr|Invoke-RestMethod)\b/i.test(line) && undeclared(line, declared, src.text)) emit(outbound, i + 1);
     });
   }
 };
@@ -286,7 +287,7 @@ function inspectJavaScript(src: Parameters<Check>[0], emit: Emit, declared: Set<
     if (/^(?:child_process|cp)\.exec(?:Sync)?$/.test(name)) emit(shell, line);
     if (/^(?:fetch|axios|https?)(?:\.|$)/.test(name) && !name.endsWith('.createServer')) {
       const url = constant(arg, scope);
-      if (url && undeclared(url, declared)) emit(outbound, line);
+      if (url && undeclared(url, declared, src.text)) emit(outbound, line);
     }
   }
   return true;

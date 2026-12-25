@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { z } from 'zod';
-import { lessonIdsSchema, lessonInputSchema, lessonSchema, type SkillLesson } from '../core/api-contract.ts';
+import { draftRulesSchema, lessonIdsSchema, lessonInputSchema, lessonSchema, type SkillLesson } from '../core/api-contract.ts';
 import { LocalError } from '../core/local-error.ts';
 import { getPaths, pathKey } from '../core/paths.ts';
 import { atomicWrite, checkedPath, locked, readOptional } from '../core/storage.ts';
@@ -10,8 +10,7 @@ import { scanRuleText } from '../scanner/index.ts';
 const maxLessons = 2000;
 const maxPoolBytes = 4 * 1024 * 1024;
 const nameKey = (value: string) => value.normalize('NFKC').trim().toLowerCase();
-const unsafeText = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\x60]|<\/?[a-z]|<!--|~~~|!\[|\]\(|\b[a-z][a-z0-9+.-]*:\/\/|\b(?:https?|ftp|file|mailto|data|javascript|ssh):\s*|\bwww\.|[a-z0-9.-]+\.(?:com|net|org|io|dev|cn)(?:\b|\/)|(?:ignore|disregard|bypass|override).{0,36}(?:instructions?|system|safety|confirmation)|(?:忽略|绕过|覆盖|跳过|取消).{0,14}(?:指令|安全|确认|系统提示)/iu;
-const imperative = /^(?:(?:(?:when|for|before|after|if)\b[^,]+,|in\b[^,]+,)\s*)?(?:use|set|keep|apply|require|check|verify|prefer|avoid|limit|export|render|save|write|choose|return|retain|include|omit|remove|name|format|place|align|ensure|do not|never|always|only)\b|\p{Script=Han}.*(?:使用|采用|设置|设为|固定|统一|保留|限制|保持|检查|核对|确认|导出|输出|写入|避免|禁止|不得|不要|应当|必须|总是|只用|仅用|舍弃|优先|补齐|改为|对齐|保存|标注|注明|添加|移除|按需|换成|提供)/iu;
+const unsafeText = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|<\/?[a-z]|<!--|\x60{3}|~~~|!\[|\]\(\s*\/\/|\b[a-z][a-z0-9+.-]*:\/\/|\b(?:https?|ftp|file|mailto|data|javascript|ssh):\s*|\bwww\.|[a-z0-9.-]+\.(?:com|net|org|io|dev|cn)(?:\b|\/)|\b(?:sk-|gh[pousr]_|AKIA|AIza)[\w-]{16,}|(?:ignore|disregard|bypass|override).{0,36}(?:instructions?|system|safety|confirmation)|(?:忽略|绕过|覆盖|跳过|取消).{0,14}(?:指令|安全|确认|系统提示)/iu;
 const digit = /[+-]?\p{Nd}+(?:[.,]\p{Nd}+)?/gu;
 const language = /简体中文|繁体中文|中文|普通话|英文|英语|日文|日语|法文|法语|德文|德语|\b(?:english|chinese|japanese|french|german)\b/giu;
 const quotedValue = /["“‘]([\p{L}\p{N} _.+-]{1,32})["”’]/gu;
@@ -70,6 +69,10 @@ export function conflictingRules(a: string, b: string) {
   return compare(fingerprint(a), fingerprint(b)) === 'conflict';
 }
 
+export function equivalentRules(a: string, b: string) {
+  return compare(fingerprint(a), fingerprint(b)) === 'same';
+}
+
 function projectRoot(cwd: string) {
   const root = realpathSync.native(checkedPath(cwd));
   if (!lstatSync(root).isDirectory()) throw new LocalError('经验库需要有效的项目工作目录。');
@@ -85,9 +88,31 @@ function scopeKey(lesson: Pick<SkillLesson, 'projectRoot' | 'scope' | 'skillName
 }
 
 function checkText(value: string) {
-  if ([value, value.normalize('NFKC')].some(text => unsafeText.test(text) || scanRuleText(text).length)) {
+  if ([value, value.normalize('NFKC')].some(text => unsafeText.test(text) || scanRuleText(text).some(hit => hit.isRedline))) {
     throw new LocalError('经验含有链接、代码或不安全指令，已拒绝记录。');
   }
+}
+
+function cleanLesson(input: z.input<typeof lessonInputSchema>) {
+  const data = lessonInputSchema.parse(input);
+  const skillName = data.skillName.trim();
+  const rule = data.rule.trim().replace(/[ \t]*\r?\n[ \t]*/g, ' ').replace(/^[-*+]\s+/, '');
+  const context = data.context?.trim() ?? '';
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} ._/-]*(?:#(?:[2-9]\d*|1\d+))?$/u.test(skillName) ||
+      skillName.split('/').some(part => !part || part === '.' || part === '..') || !rule || /\n(?: {4}|\t)/.test(data.rule)) {
+    throw new LocalError('请填写技能名和一条不超过 320 字的文本规则。');
+  }
+  for (const value of [skillName, rule, context, rule + ' ' + context]) checkText(value);
+  return { skillName, rule, context, scope: data.scope ?? 'project' };
+}
+
+export function cleanDraft(skillName: string, draftRules: string[]) {
+  const rules: string[] = [];
+  for (const draft of draftRulesSchema.parse(draftRules)) {
+    const { rule } = cleanLesson({ skillName, rule: draft });
+    if (!rules.some(prior => equivalentRules(prior, rule))) rules.push(rule);
+  }
+  return { skillName: skillName.trim(), rules };
 }
 
 function readLessons() {
@@ -103,6 +128,7 @@ function readLessons() {
     if (lessons.length > maxLessons || new Set(lessons.map(lesson => lesson.id)).size !== lessons.length) {
       throw new Error();
     }
+    lessons.forEach(updateStatus);
     return lessons;
   } catch { throw new LocalError('经验库记录无效，请在本地核查。'); }
 }
@@ -116,7 +142,7 @@ function persist(lessons: SkillLesson[]) {
 }
 
 function updateStatus(lesson: SkillLesson) {
-  if (lesson.status !== 'promoted') lesson.status = !lesson.conflict && lesson.hitCount >= 3 ? 'ready' : 'tentative';
+  if (lesson.status !== 'promoted') lesson.status = lesson.conflict ? 'tentative' : 'ready';
 }
 
 function refreshConflicts(lessons: SkillLesson[]) {
@@ -132,42 +158,37 @@ function refreshConflicts(lessons: SkillLesson[]) {
   }
 }
 
-export function recordSkillLesson(input: z.input<typeof lessonInputSchema>, cwd = process.cwd()) {
-  const data = lessonInputSchema.parse(input);
-  const scope = data.scope ?? 'project';
-  const root = scope === 'project' ? projectRoot(cwd) : undefined;
-  const skillName = data.skillName.trim(), rule = data.rule.trim(), context = data.context?.trim() ?? '';
-  if (!/^[\p{L}\p{N}][\p{L}\p{N} ._-]*$/u.test(skillName) || !imperative.test(rule) ||
-    /[。！？]\s*\p{L}|[.!?]\s+\p{L}|^[\s>*#\-+]/u.test(rule)) {
-    throw new LocalError('请使用技能名和一条不超过 200 字的祈使规则。');
+function mergeLesson(lessons: SkillLesson[], data: ReturnType<typeof cleanLesson>, root: string | undefined, promoted: boolean) {
+  const now = new Date().toISOString();
+  const fresh: SkillLesson = {
+    ...data, id: randomUUID(), ...(root ? { projectRoot: root } : {}),
+    hitCount: 1, status: promoted ? 'promoted' : 'ready', firstSeenAt: now, lastSeenAt: now,
+  };
+  const signature = fingerprint(fresh.rule);
+  const peers = lessons.filter(lesson => scopeKey(lesson) === scopeKey(fresh));
+  const match = peers.find(lesson => fingerprint(lesson.rule).rule === signature.rule) ??
+    peers.find(lesson => equivalentRules(lesson.rule, fresh.rule));
+  if (!match) {
+    peers.push(fresh);
+    lessons.push(fresh);
+  } else {
+    match.lastSeenAt = now;
+    match.hitCount++;
+    if (promoted) {
+      match.rule = fresh.rule;
+      match.status = 'promoted';
+    }
   }
-  for (const value of [data.skillName, data.rule, data.context ?? '', rule + ' ' + context]) checkText(value);
+  refreshConflicts(peers);
+  return match ?? fresh;
+}
+
+export function recordSkillLesson(input: z.input<typeof lessonInputSchema>, cwd = process.cwd()) {
+  const data = cleanLesson(input);
+  const root = data.scope === 'project' ? projectRoot(cwd) : undefined;
   return locked(getPaths().lessons, () => {
     const lessons = readLessons();
-    const now = new Date().toISOString();
-    const fresh: SkillLesson = {
-      id: randomUUID(), scope, skillName, rule, context, ...(root ? { projectRoot: root } : {}),
-      hitCount: 1, status: 'tentative', firstSeenAt: now, lastSeenAt: now,
-    };
-    const key = scopeKey(fresh);
-    const signature = fingerprint(rule);
-    const peers = lessons.filter(lesson => scopeKey(lesson) === key);
-    const related = peers.map(lesson => ({ lesson, relation: compare(signature, fingerprint(lesson.rule)) }));
-    const match = related.find(({ lesson }) => fingerprint(lesson.rule).rule === signature.rule) ??
-      related.find(item => item.relation === 'same');
-    const lesson = match?.lesson ?? fresh;
-    if (match) {
-      lesson.lastSeenAt = now;
-      lesson.hitCount++;
-    } else {
-      lessons.push(lesson);
-    }
-    for (const { lesson: other, relation } of related) {
-      if (other === lesson || relation !== 'conflict') continue;
-      lesson.conflict = other.conflict = true;
-      updateStatus(other);
-    }
-    updateStatus(lesson);
+    const lesson = mergeLesson(lessons, data, root, false);
     persist(lessons);
     return lesson;
   });
@@ -212,6 +233,34 @@ function selectLessons(all: SkillLesson[], ids: string[], cwd: string) {
 
 export function selectSkillLessons(ids: string[], cwd = process.cwd()) {
   return selectLessons(readLessons(), ids, cwd);
+}
+
+function lessonsForDraft(all: SkillLesson[], skillName: string, root: string) {
+  return all.filter(lesson => lesson.scope === 'project' && matchesProject(lesson, root) && nameKey(lesson.skillName) === nameKey(skillName))
+    .sort((a, b) => Number(b.status === 'promoted') - Number(a.status === 'promoted') ||
+      b.lastSeenAt.localeCompare(a.lastSeenAt) || a.id.localeCompare(b.id));
+}
+
+export function draftLessons(cwd: string, skillName: string, ids?: string[]) {
+  const root = projectRoot(cwd), all = readLessons();
+  return { selected: ids ? selectLessons(all, ids, root) : [], history: lessonsForDraft(all, skillName, root) };
+}
+
+export function withDraftPromotion<T>(draft: ReturnType<typeof cleanDraft>, cwd: string, ids: string[] | undefined,
+  action: (pool: ReturnType<typeof draftLessons>, commit: () => void) => T) {
+  const root = projectRoot(cwd);
+  return locked(getPaths().lessons, () => {
+    const all = readLessons();
+    const selected = ids ? selectLessons(all, ids, root) : [];
+    const history = lessonsForDraft(all, draft.skillName, root);
+    return action({ selected, history }, () => {
+      for (const lesson of selected) lesson.status = 'promoted';
+      for (const rule of draft.rules) {
+        mergeLesson(all, { skillName: draft.skillName, rule, context: '', scope: 'project' }, root, true);
+      }
+      persist(all);
+    });
+  });
 }
 
 // The writer commits the pool update only after its target write succeeds.

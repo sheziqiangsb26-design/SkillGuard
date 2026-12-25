@@ -22,7 +22,8 @@
     ledger.jsonl              # 只追加哈希链防篡改审计账本（prevHash + entryHash）
     hook-window.json          # 最近 N 条命令滑动窗口（用于检测 R10 拆分载荷绕过）
   canary/
-    history.jsonl             # 金丝雀降智探针历史记录（得分、TTFT、tokens/s）
+    history.jsonl             # 会话能力档位、端点指纹、缓存与耗时
+  reports/<reportId>.json     # 安检扫描证据，保留最近 50 份
   backups/
     <YYYYMMDD-HHmmss>/        # 每次改写 AGENTS.md / hooks.json 前的自动原件备份
 ```
@@ -101,8 +102,10 @@ export interface CanaryRunResult {
   runId: string;
   timestamp: string;
   modelLabel: string;
-  status: 'normal' | 'drift' | 'suspected_downgrade';
-  totalScore: number;       // 0-100
+  status: 'normal' | 'baseline_created' | 'verified' | 'drift' | 'suspected_downgrade';
+  tier?: 'Tier-A' | 'Tier-B' | 'Tier-C';
+  jsd?: number;
+  confidenceInterval?: [number, number];
   avgTtftMs: number;
   tokensPerSec: number;
   summary: string;          // 1 句直白结论
@@ -110,7 +113,7 @@ export interface CanaryRunResult {
     probeId: string;
     name: string;
     passed: boolean;
-    score: number;
+    level?: 'L1' | 'L2' | 'L3';
     ttftMs: number;
     reason: string;
   }>;
@@ -145,7 +148,7 @@ export interface DistillRuleCard {
 | `GET /api/health` | 确认本机服务进程、版本和项目作用域 | `{ app, version, pid, projectKey }` |
 | `GET /api/watcher/status` | 查看本机目录哨兵 | `{ running, lastCheckedAt, alerts }` |
 | `GET /api/canary/profiles` & `POST /api/canary/profiles` | 查看和保存模型配置 | `CanaryProfile[]` |
-| `GET /api/canary/history` & `POST /api/canary/run` | 查看历史记录或手动运行四道工程题与六题行为指纹 | `CanaryRunResult[]` 或 `CanaryRunResult` |
+| `GET /api/canary/history` & `POST /api/canary/run` | 查看历史或手动运行阶梯能力题、冷热缓存双请求与默认 20 次独立单字采样 | `CanaryRunResult[]` 或 `CanaryRunResult` |
 | `GET /api/lessons` & `POST /api/lessons` | 查看当前项目和全局经验，或记录一条用户确认的纠偏 | `SkillLesson[]` 或 `SkillLesson` |
 | `DELETE /api/lessons/:id` | 删除当前项目可见的一条经验 | `{ ok: true }` |
 | `POST /api/distill/from-lessons` | 按 `lessonIds` 分析晋升候选，可带技能目录或隔离项 | `DistillAnalysis` |
