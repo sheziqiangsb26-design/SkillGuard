@@ -99,6 +99,16 @@ SkillGuard 的安全检测、模型鉴伪与经验蒸馏体系并非拍脑袋拼
 
 ## 快速安装与一键接入（Node.js `>= 22.13`）
 
+### 通过 npm 安装
+
+```bash
+npm install --global @szq20000510/skillguard
+skillguard setup --target all --print-only
+skillguard setup --target codex        # 或 antigravity / claude / orca / all
+```
+
+### 从源码安装
+
 ```bash
 # 1. 克隆并构建核心与本地看板（无需任何云端服务）
 git clone https://github.com/sheziqiangsb26-design/SkillGuard.git

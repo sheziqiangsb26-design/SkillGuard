@@ -99,6 +99,16 @@ Every static rule group (R1–R10) and industry extension attaches `owaspRef` (O
 
 ## Quick Start (Node.js `>= 22.13`)
 
+### Install from npm
+
+```bash
+npm install --global @szq20000510/skillguard
+skillguard setup --target all --print-only
+skillguard setup --target codex        # or antigravity / claude / orca / all
+```
+
+### Install from source
+
 ```bash
 # 1. Clone and build locally (zero cloud backend needed)
 git clone https://github.com/sheziqiangsb26-design/SkillGuard.git

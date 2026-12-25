@@ -1,5 +1,5 @@
 {
-  "name": "skillguard",
+  "name": "@szq20000510/skillguard",
   "version": "1.0.0",
   "description": "Local-first supply-chain firewall and compounding lesson engine for AI coding agent skills (0-token static audits, OWASP ASI/AST & MITRE ATLAS aligned)",
   "license": "MIT",
