@@ -34,9 +34,9 @@ Installing third-party `SKILL.md` bundles and MCP servers across **Codex, Antigr
 
 ```mermaid
 flowchart LR
-  Gate["1. Quarantine Gate (Single / Multi-Skill Bundles / Large Asset Packs -> Multi-Host Approval)"] --> Guard["2. Silent Sentinel (Dual-Mode Watch + Tiered Hook + SHA-256 Hash-Chained Ledger)"]
-  Guard --> Evolve["3. Lesson Distillation (In-Chat Markdown & .md Preview -> Verified AGENTS.md + Lesson Archive)"]
-  Evolve -.->|"On-demand diagnostics"| Canary["4. Model Identity & Drift (Keyless L1-L3 Battery / API 20-Sample JS Divergence + Purity Checks)"]
+  Gate["Step 1: Quarantine Gate<br/>Single · Bundles · Large Asset Packs<br/>Multi-Host Approval"] --> Guard["Step 2: Silent Sentinel<br/>Dual-Mode Watch · Tiered Hook<br/>SHA-256 Hash-Chained Ledger"]
+  Guard --> Evolve["Step 3: Lesson Distillation<br/>In-Chat Markdown & .md Preview<br/>Reversible AGENTS.md"]
+  Evolve -.->|"On-demand diagnostics"| Canary["Step 4: Model Identity & Drift<br/>Keyless L1-L3 Battery<br/>API 20-Sample JS Divergence"]
 ```
 
 ---

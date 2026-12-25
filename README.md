@@ -34,9 +34,9 @@
 
 ```mermaid
 flowchart LR
-  Gate["1. 准入安检 (单包 / 多技能合集 / 万级静态图标包 -> 物理隔离 -> 多宿主一键放行)"] --> Guard["2. 静默守卫 (双模式哨兵 + 分级 Hook + SHA-256 哈希链防篡改账本)"]
-  Guard --> Evolve["3. 实战沉淀与蒸馏 (对话直出中文审阅 -> 精炼英文落盘 AGENTS.md -> 归档经验库)"]
-  Evolve -.->|"铁律失效 / 疑遭降级时按需唤醒"| Canary["4. 真身鉴伪与防降智 (零 Key 四维阶梯探针 / API 20 次短采样 JS 散度 + 协议纯度联检)"]
+  Gate["① 准入安检<br/>单包 · 合集 · 万级图标包<br/>物理隔离 · 多宿主一键放行"] --> Guard["② 静默守卫<br/>双模式哨兵 · 分级 Hook<br/>SHA-256 哈希链账本"]
+  Guard --> Evolve["③ 实战沉淀与蒸馏<br/>对话中文审阅 · 英文落盘<br/>AGENTS.md 备份与回滚"]
+  Evolve -.->|"铁律失效或疑遭降级时按需唤醒"| Canary["④ 真身鉴伪与防降智<br/>零 Key 四维阶梯探针<br/>API 20 次短采样 JS 散度"]
 ```
 
 ---
@@ -50,7 +50,7 @@ flowchart LR
 | **「查一下我的本机技能」** | 默认跳过官方内置，仅扫描第三方 Skills；对话直出 `宿主/目录名｜安全 / 需确认 / 危险｜1 句原因`，完整证据自动存 `~/.skillguard/reports/`，绝不弹窗刷屏 |
 | **「帮我安检这个链接或压缩包」** | 支持 HTTPS Git 仓库、多技能合集仓（`plugin.json` / 递归 `**/SKILL.md`）与万级静态图标大包；先落入物理隔离区扫描，危险子项独立锁死，确认后一键安装到本机已装宿主 |
 | **「把刚才的改法或这几个 Skill 蒸馏进 AGENTS.md」** | 对话直出可读 Markdown 与本地可点击 `.md` 预览链接；**中文用户蒸馏英文技能时先同条回复给中文审阅对照，确认后默认落盘精炼英文版（省 Token、遵循度更高）**，自动备份可一键回滚，并同步归档项目经验库 |
-| **「测一下当前模型真身和有没有降智」** | 无 Key 自动跑四维阶梯盲测（输出 `Tier-A / Tier-B / Tier-C` 与行为漂移）；授权消耗额度时可跑 API 端 20 次极短单字采样 $D_{JS}$ 散度 + 冷热缓存与推理签名纯度联检 |
+| **「测一下当前模型真身和有没有降智」** | 无 Key 自动跑四维阶梯盲测（输出 `Tier-A / Tier-B / Tier-C` 与行为漂移）；授权消耗额度时可跑 API 端 20 次极短单字采样 `D_JS` 散度 + 冷热缓存与推理签名纯度联检 |
 
 > **看板退居二线**：普通工具绝不在聊天里主动弹卡片或抢焦点；只有当你明确说 **「打开看板」** 时，才弹出无地址栏 `940×700` 本机便携小窗，专注三大高带宽场景：**多技能合集矩阵选装 & 9 大宿主复选框一键放行**、**规则正文与实时 Markdown 编辑台**、**危险红线独立人眼裁决台**。
 
@@ -85,7 +85,7 @@ SkillGuard 的安全检测、模型鉴伪与经验蒸馏体系并非拍脑袋拼
 | **声明与行为一致性审计** | [**NVIDIA SkillSpector**](https://github.com/NVIDIA/SkillSpector) | 吸收「声明权限 vs 实际伴生脚本行为」交叉审计（如自称只读却夹带写盘/联网脚本触发 `SG-SPC-01`），以及面向真实工具包的分层降噪思路——区分常规 `.env` 官方公开 API 调用与恶意凭据窃取 |
 | **MCP 与 Toxic Flow 防护** | [**Snyk Agent Scan（原 Invariant `mcp-scan`）**](https://github.com/snyk/agent-scan) | 吸收本地 MCP 配置只读审计（`skillguard scan --mcp`）、工具影子劫持检测，以及 **Toxic Flow（读取私有数据 × 接收外部输入 × 外网数据外发）** 风险三角判定（`SG-TXF-01`） |
 | **轻量 AST 与标准化报告** | [**Cisco AI Defense Skill Scanner**](https://cisco-ai-defense.github.io/docs/skill-scanner) · [OASIS SARIF 2.1.0](https://docs.oasis-open.org/sarif/) | 采用懒加载 `@babel/parser` 做真实 JS/TS AST 穿透（避免捆绑 22MB+ `typescript` 编译器）与受限编码解码透视，并输出标准化 `SARIF 2.1.0` 报告 |
-| **模型真身鉴伪与防降智** | [**HoneyMeta/ccfingerprint**](https://github.com/HoneyMeta/ccfingerprint) · [**claude-skill-model-fingerprint**](https://github.com/rt22766/claude-skill-model-fingerprint) · [***One Token Is Enough* (arXiv:2607.10252)**](https://arxiv.org/abs/2607.10252) · [**ToseaAI/llm-fingerprint-detector**](https://github.com/ToseaAI/llm-fingerprint-detector) · [**yiios/llm-api-purity-check**](https://github.com/yiios/llm-api-purity-check) | 取消虚荣百分制；零 Key 盲测采用 L1–L3 阶梯工程题（含内存应用 Unified Diff 终态比对）+ 知识时间窗锚点 + 句法指纹 + 账本防作弊；API 验纯集成 **20 次极短单字采样 Jensen–Shannon 散度 ($D_{JS}$) 置信区间** + 推理签名/冷热双请求假缓存/系统指纹/TTFT-TPS 联检 |
+| **模型真身鉴伪与防降智** | [**HoneyMeta/ccfingerprint**](https://github.com/HoneyMeta/ccfingerprint) · [**claude-skill-model-fingerprint**](https://github.com/rt22766/claude-skill-model-fingerprint) · [***One Token Is Enough* (arXiv:2607.10252)**](https://arxiv.org/abs/2607.10252) · [**ToseaAI/llm-fingerprint-detector**](https://github.com/ToseaAI/llm-fingerprint-detector) · [**yiios/llm-api-purity-check**](https://github.com/yiios/llm-api-purity-check) | 取消虚荣百分制；零 Key 盲测采用 L1–L3 阶梯工程题（含内存应用 Unified Diff 终态比对）+ 知识时间窗锚点 + 句法指纹 + 账本防作弊；API 验纯集成 **20 次极短单字采样 Jensen–Shannon 散度（`D_JS`）置信区间** + 推理签名/冷热双请求假缓存/系统指纹/TTFT-TPS 联检 |
 | **对话实战经验复利** | **Self-Improving Agent / Everything Claude Code / Compound Engineering** | 抛弃脱离实战的静态切壳，改为「对话内提炼 `draftRules` + 自动融合本机非红线源 Skill + 跨 `references/` 白名单硬参数提取 → 对话直出 Markdown 审阅 → 确认备份写入 `AGENTS.md` 并归档项目经验库」 |
 
 ### 3. 精准降噪与真实工程边界（不误杀好工具，不放过真木马）
@@ -147,7 +147,7 @@ node dist/cli.js setup --target codex        # 或 antigravity / claude / orca /
 | `audit_background_actions` | 否 | `<5ms` 增量信任基线巡检 + SHA-256 哈希链账本校验；支持 `pruneMissing` 核销已手删旧基线 |
 | `start_session_canary` | 否 | 生成一次性无 Key 四维阶梯盲测（完整题面纯 JSON 写入 `content[0].text`，10 分钟有效） |
 | `submit_session_canary` | 否 | 判分 L1–L3 工程题、记录知识时间窗与句法指纹、核验账本防作弊，输出 `Tier-A / B / C` |
-| `run_model_canary` | 否 | 按需消耗 API 额度：默认每配置 20 次短采样 $D_{JS}$ 散度 + 4 工程题 + 冷热双请求缓存纯度联检 |
+| `run_model_canary` | 否 | 按需消耗 API 额度：默认每配置 20 次短采样 `D_JS` 散度 + 4 工程题 + 冷热双请求缓存纯度联检 |
 | `preview_rule_distill` | 是 | 支持仅传 `draftRules + skillName` 或多技能/隔离项，对话直出 Markdown、Diff、本地 `.md` 预览链接与 `previewHash` |
 | `apply_rule_distill` | 否 | 校验 `previewHash`、红线复扫、自动备份并原子写入合法工作区 `AGENTS.md`（支持合法目标路径），同步归档经验库 |
 | `rollback_rule_distill` | 否 | 按 `backupPath` 一键回滚规则文档（写入后若有人工编辑则安全停止防误覆） |
