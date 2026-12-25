@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readdirSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, parse, resolve, sep } from 'node:path';
-import type { SkillDirectory } from './types.ts';
+import type { CustomTarget, SkillDirectory } from './types.ts';
 
 export function getPaths() {
   const home = resolve(process.env.SKILLGUARD_HOME || join(homedir(), '.skillguard'));
@@ -131,10 +131,11 @@ export function discoverSkillDirs({
 }
 
 export interface InstallTarget {
-  id: 'antigravity' | 'codex' | 'claude' | 'orca' | 'cursor';
+  id: string;
   label: string;
   path: string;
   exists: boolean;
+  custom?: boolean;
 }
 
 function resolveTargetCandidate(dir: string): { path: string; exists: boolean } {
@@ -150,17 +151,34 @@ function resolveTargetCandidate(dir: string): { path: string; exists: boolean } 
   return { path: resolved, exists: false };
 }
 
-export function discoverInstallTargets(home = homedir()): InstallTarget[] {
-  const candidates: Array<{ id: InstallTarget['id']; label: string; dir: string }> = [
+export function discoverInstallTargets(home = homedir(), customTargets: readonly CustomTarget[] = []): InstallTarget[] {
+  const candidates: Array<{ id: string; label: string; dir: string; custom?: boolean }> = [
     { id: 'antigravity', label: 'Antigravity', dir: join(home, '.gemini', 'config', 'skills') },
     { id: 'codex', label: 'Codex', dir: join(home, '.codex', 'skills') },
     { id: 'claude', label: 'Claude', dir: join(home, '.claude', 'skills') },
     { id: 'orca', label: 'Orca', dir: join(home, '.agents', 'skills') },
     { id: 'cursor', label: 'Cursor', dir: join(home, '.cursor', 'rules') },
+    { id: 'windsurf', label: 'Windsurf', dir: join(home, '.codeium', 'windsurf', 'memories') },
+    { id: 'dsh', label: 'DeepSeek Harness', dir: join(home, '.dsh', 'skills') },
+    { id: 'workbuddy', label: 'WorkBuddy', dir: join(home, '.workbuddy', 'skills') },
+    { id: 'openclaw', label: 'OpenClaw', dir: join(home, '.openclaw', 'skills') },
   ];
-  return candidates.map(({ id, label, dir }) => ({
+  const result: InstallTarget[] = candidates.map(({ id, label, dir }) => ({
     id,
     label,
     ...resolveTargetCandidate(dir),
   }));
+  const seen = new Set(result.map(item => pathKey(item.path)));
+  for (const custom of customTargets) {
+    const resolved = resolveTargetCandidate(custom.path);
+    if (seen.has(pathKey(resolved.path))) continue;
+    seen.add(pathKey(resolved.path));
+    result.push({
+      id: custom.id,
+      label: custom.label,
+      ...resolved,
+      custom: true,
+    });
+  }
+  return result;
 }

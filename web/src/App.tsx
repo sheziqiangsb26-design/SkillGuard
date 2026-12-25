@@ -148,6 +148,17 @@ export function App() {
     setOverview(ov);
   };
 
+  const handleAddTarget = async (input: { label: string; path: string }) => {
+    const created = await apiClient.addTarget(input);
+    setInstallTargets(await apiClient.getTargets());
+    return created;
+  };
+
+  const handleDeleteTarget = async (id: string) => {
+    await apiClient.deleteTarget(id);
+    setInstallTargets(await apiClient.getTargets());
+  };
+
   const handleUpdateWhitelist = async (next: Partial<Whitelist>) => {
     const updated = await apiClient.updateWhitelist(next);
     setWhitelist(updated);
@@ -217,6 +228,8 @@ export function App() {
           onFetch={handleFetchQuarantine}
           onApprove={handleApproveQuarantine}
           onPurge={handlePurgeQuarantine}
+          onAddTarget={handleAddTarget}
+          onDeleteTarget={handleDeleteTarget}
           onGoToDistill={handleDistillQuarantine}
         />
       ) : activeView === 'audit' ? (

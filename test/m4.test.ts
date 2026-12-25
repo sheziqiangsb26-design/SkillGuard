@@ -238,7 +238,10 @@ test('real HTTP requests validate every method in the frozen REST contract', asy
   }
   assert.deepEqual(await call('canaryProfiles'), []);
   assert.equal((await call('health')).pid, process.pid);
-  assert.ok((await call('targets')).length >= 5);
+  assert.ok((await call('targets')).length >= 9);
+  const customTarget = await call('addTarget', { label: 'ContractHost', path: join(root, 'contract-host') });
+  assert.equal(customTarget.custom, true);
+  assert.deepEqual(await call('deleteTarget', undefined, customTarget.id), { ok: true });
   assert.deepEqual(await call('updateCanaryProfiles', []), []);
   assert.equal((await call('watcherStatus')).running, false);
   assert.deepEqual(await call('canaryHistory'), []);

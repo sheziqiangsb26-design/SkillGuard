@@ -102,16 +102,17 @@ export type SkillLesson = z.output<typeof lessonSchema>;
 export const lessonIdsSchema = z.array(z.uuid()).min(1).max(128);
 
 export const installTargetSchema = z.strictObject({
-  id: z.enum(['antigravity', 'codex', 'claude', 'orca', 'cursor']),
+  id: text,
   label: text,
   path: text,
   exists: z.boolean(),
+  custom: z.boolean().optional(),
 });
 
 export const API_PATHS = {
   lessons: '/api/lessons', deleteLesson: '/api/lessons/:id', fromLessons: '/api/distill/from-lessons',
   health: '/api/health',
-  targets: '/api/targets',
+  targets: '/api/targets', deleteTarget: '/api/targets/:id',
   overview: '/api/overview', skills: '/api/skills', scan: '/api/skills/scan',
   quarantine: '/api/quarantine', fetch: '/api/quarantine/fetch',
   approve: '/api/quarantine/:id/approve', purge: '/api/quarantine/:id/purge',
@@ -170,8 +171,13 @@ export const API_CONTRACT = {
   quarantine: route('GET', paths.quarantine, empty, z.array(quarantineItemSchema)),
   fetch: route('POST', paths.fetch, z.strictObject({ source: text }), quarantineItemSchema),
   approve: route('POST', paths.approve, z.strictObject({
-    id: text, targetDir: text, force: z.boolean().optional(), subSkills: subSkillSelectorsSchema.optional(),
-  }), ok.extend({ installedPath: text, installedPaths: z.array(text).optional() })),
+    id: text,
+    targetDir: text.optional(),
+    targetDirs: z.array(text).min(1).max(32).optional(),
+    force: z.boolean().optional(),
+    subSkills: subSkillSelectorsSchema.optional(),
+  }).refine(value => Boolean(value.targetDir?.trim()) || Boolean(value.targetDirs?.length), { message: '请指定至少一个目标安装目录。' }),
+  ok.extend({ installedPath: text, installedPaths: z.array(text).optional() })),
   purge: route('POST', paths.purge, z.strictObject({ id: text }), ok),
   audit: route('GET', paths.audit, empty, z.strictObject({
     intact: z.boolean(), tamperedAtSeq: z.int().positive().optional(), anomalies: events, entries: events,
@@ -197,6 +203,8 @@ export const API_CONTRACT = {
   health: route('GET', paths.health, empty, z.strictObject({ app: z.literal('skillguard'),
     version: z.string().regex(/^\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/), pid: z.int().positive(), projectKey: digest })),
   targets: route('GET', paths.targets, empty, z.array(installTargetSchema)),
+  addTarget: route('POST', paths.targets, z.strictObject({ label: text.max(48), path: text }), installTargetSchema),
+  deleteTarget: route('DELETE', paths.deleteTarget, z.strictObject({ id: z.uuid() }), ok),
   preview: route('POST', paths.preview, selection, z.strictObject({ diff: z.string(), targetPath: text, estimatedTokens: count, previewHash: digest })),
   apply: route('POST', paths.apply, selection, ok.extend({ backupPath: text, targetPath: text })),
   rollback: route('POST', paths.rollback, z.strictObject({ backupPath: text }), ok),

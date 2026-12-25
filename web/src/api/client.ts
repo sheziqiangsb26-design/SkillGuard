@@ -40,6 +40,7 @@ export const API_PATHS = {
   overview: '/api/overview',
   skills: '/api/skills',
   targets: '/api/targets',
+  deleteTarget: '/api/targets/:id',
   scan: '/api/skills/scan',
   quarantine: '/api/quarantine',
   fetch: '/api/quarantine/fetch',
@@ -64,6 +65,7 @@ export type ApiMode = 'auto' | 'mock';
 
 interface MockState {
   reports: ScanReport[];
+  targets: InstallTarget[];
   quarantine: QuarantineItem[];
   audit: AuditResponse;
   watcher: WatcherStatusResponse;
@@ -76,6 +78,7 @@ interface MockState {
 
 const mockState: MockState = {
   reports: structuredClone(INITIAL_MOCK_REPORTS),
+  targets: structuredClone(INITIAL_MOCK_TARGETS),
   quarantine: structuredClone(INITIAL_MOCK_QUARANTINE),
   audit: {
     intact: true,
@@ -256,7 +259,36 @@ export const apiClient = {
   },
 
   getTargets(): Promise<InstallTarget[]> {
-    return requestJson(API_PATHS.targets, undefined, () => structuredClone(INITIAL_MOCK_TARGETS));
+    return requestJson(API_PATHS.targets, undefined, () => structuredClone(mockState.targets));
+  },
+
+  addTarget(payload: { label: string; path: string }): Promise<InstallTarget> {
+    return requestJson(
+      API_PATHS.targets,
+      { method: 'POST', body: JSON.stringify(payload) },
+      () => {
+        const label = payload.label.trim();
+        const path = payload.path.trim();
+        if (!label || !path) throw new Error('请填写名称和绝对路径。');
+        const created: InstallTarget = {
+          id: crypto.randomUUID(),
+          label,
+          path,
+          exists: false,
+          custom: true,
+        };
+        mockState.targets.push(created);
+        return structuredClone(created);
+      },
+    );
+  },
+
+  deleteTarget(id: string): Promise<OkResponse> {
+    const path = API_PATHS.deleteTarget.replace(':id', encodeURIComponent(id));
+    return requestJson(path, { method: 'DELETE' }, () => {
+      mockState.targets = mockState.targets.filter((t) => t.id !== id);
+      return { ok: true };
+    });
   },
 
   runScan(includeBuiltin = false): Promise<ScanTriggerResponse> {
@@ -295,12 +327,16 @@ export const apiClient = {
     );
   },
 
-  approveQuarantine(payload: { id: string; targetDir: string; force?: boolean; subSkills?: string[] }): Promise<ApproveResponse> {
+  approveQuarantine(payload: { id: string; targetDir?: string; targetDirs?: string[]; force?: boolean; subSkills?: string[] }): Promise<ApproveResponse> {
     const path = API_PATHS.approve.replace(':id', encodeURIComponent(payload.id));
     return requestJson(
       path,
       { method: 'POST', body: JSON.stringify(payload) },
       () => {
+        const dirs = Array.from(
+          new Set([...(payload.targetDirs ?? []), ...(payload.targetDir?.trim() ? [payload.targetDir.trim()] : [])]),
+        );
+        if (!dirs.length) throw new Error('请至少选择一个目标目录。');
         const target = mockState.quarantine.find((q) => q.id === payload.id);
         if (!target || target.status !== 'quarantined') throw new Error('隔离项已处理或不存在。');
         if (target.kind === 'bundle') {
@@ -309,31 +345,36 @@ export const apiClient = {
               sub.report.rating === 'danger' || sub.report.hits.some(hit => hit.isRedline))) {
             throw new Error('请选择可放行的子技能。');
           }
-          const installedPaths = selected.map(sub => {
-            const installedPath = payload.targetDir.replace(/[\\/]$/, '') + '/' + sub!.name;
+          const installedPaths: string[] = [];
+          for (const dir of dirs) {
+            for (const sub of selected) {
+              const installedPath = dir.replace(/[\\/]$/, '') + '/' + sub!.name;
+              installedPaths.push(installedPath);
+            }
+          }
+          for (const sub of selected) {
             sub!.status = 'approved';
-            mockState.reports.unshift({ ...sub!.report, sourcePath: installedPath, quarantined: false, hostLabel: '本地' });
-            return installedPath;
-          });
+            mockState.reports.unshift({ ...sub!.report, sourcePath: dirs[0].replace(/[\\/]$/, '') + '/' + sub!.name, quarantined: false, hostLabel: '本地' });
+          }
           if (target.subSkills?.every(sub => sub.status !== 'quarantined')) target.status = 'approved';
           return { ok: true, installedPath: installedPaths[0], installedPaths };
         }
-        if (target) {
-          if (target.report.rating === 'danger' && !payload.force) {
-            throw new Error('危险项需二次确认强制放行');
-          }
-          target.status = 'approved';
-          target.targetInstallDir = payload.targetDir;
-          target.report.quarantined = false;
-          target.report.hostLabel = '本地';
-          const idx = mockState.reports.findIndex((r) => r.id === target.report.id);
-          if (idx >= 0) {
-            mockState.reports[idx] = { ...target.report, quarantined: false, hostLabel: '本地' };
-          }
+        if (target.report.rating === 'danger' && !payload.force) {
+          throw new Error('危险项需二次确认强制放行');
+        }
+        const installedPaths = dirs.map((dir) => `${dir.replace(/[\\/]$/, '')}/${target.skillName}`);
+        target.status = 'approved';
+        target.targetInstallDir = installedPaths[0];
+        target.report.quarantined = false;
+        target.report.hostLabel = '本地';
+        const idx = mockState.reports.findIndex((r) => r.id === target.report.id);
+        if (idx >= 0) {
+          mockState.reports[idx] = { ...target.report, quarantined: false, hostLabel: '本地' };
         }
         return {
           ok: true,
-          installedPath: `${payload.targetDir.replace(/\/$/, '')}/${target?.skillName ?? payload.id}`,
+          installedPath: installedPaths[0],
+          installedPaths,
         };
       },
     );

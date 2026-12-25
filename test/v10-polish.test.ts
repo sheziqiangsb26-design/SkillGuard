@@ -9,7 +9,7 @@ import { resolveBoundaryRoot } from '../src/core/storage.ts';
 import { analyzeSkills, distillLimit } from '../src/distill/extractor.ts';
 import { applyDistillFromSources, previewDistillFromSources, rollbackDistill } from '../src/distill/writer.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
-import { fetchToQuarantine } from '../src/quarantine/manager.ts';
+import { approve, fetchToQuarantine, getQuarantineItem, readTrustRegistry } from '../src/quarantine/manager.ts';
 import { startApiServer } from '../src/server/api.ts';
 
 function sandbox(t: TestContext) {
@@ -140,9 +140,10 @@ test('GET /api/targets returns host candidates and MCP approve_quarantine accept
   const targetsRes = await fetch(`http://127.0.0.1:${port}/api/targets`);
   assert.equal(targetsRes.status, 200);
   const targets = API_CONTRACT.targets.response.parse(await targetsRes.json());
-  assert.ok(targets.length >= 5);
-  assert.ok(targets.some(item => item.id === 'antigravity'));
-  assert.ok(targets.some(item => item.id === 'codex'));
+  assert.ok(targets.length >= 9);
+  for (const id of ['antigravity', 'codex', 'claude', 'orca', 'cursor', 'windsurf', 'dsh', 'workbuddy', 'openclaw']) {
+    assert.ok(targets.some(item => item.id === id), `missing target ${id}`);
+  }
 
   const benign = createSkill(root, 'safe-one', '## 核心铁律\n仅检查本地文本。');
   const item = await fetchToQuarantine(benign);
@@ -173,4 +174,116 @@ test('draftRules + skillName auto-merges safe local skill and skips danger skill
   );
   assert.match(skipped.managedMarkdown, /保持中文标题/);
   assert.doesNotMatch(skipped.managedMarkdown, /id_rsa|base64/);
+});
+
+test('distill skips template/invalid ref paths and >256KiB overflow while blocking real symlink refs', t => {
+  const root = sandbox(t);
+  const skill = createSkill(
+    root,
+    'template-refs',
+    [
+      '## 核心铁律',
+      '必须保留清晰的模板引用说明。',
+      '参见 references/<theme>.md 与 references/style*.md 与 references/note.md.。',
+      '正式参数见 references/good.md 与 references/huge.md 与 references/bad-bin.md。',
+    ].join('\n'),
+  );
+  put(join(skill, 'references', 'good.md'), '# Good Ref\ndpi: 300\n');
+  put(join(skill, 'references', 'huge.md'), 'A'.repeat(270 * 1024));
+  writeFileSync(join(skill, 'references', 'bad-bin.md'), Buffer.from([0xff, 0xfe, 0x00, 0x01]));
+
+  const analysis = analyzeSkills([skill], { cwd: root });
+  assert.match(analysis.managedText, /dpi = 300/);
+
+  // Real symlink/junction reference inside references/ must still be rejected.
+  const evilSkill = createSkill(root, 'symlink-ref', '## 核心铁律\n参考 references/escape/secret.md。\n');
+  const outsideDir = join(root, 'outside-refs');
+  put(join(outsideDir, 'secret.md'), '# Secret\ndpi: 150\n');
+  mkdirSync(join(evilSkill, 'references'), { recursive: true });
+  symlinkSync(outsideDir, join(evilSkill, 'references', 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => analyzeSkills([evilSkill], { cwd: root }), /Unsafe link|不支持的链接|符号链接/);
+});
+
+test('preview gracefully falls back to pure preview when default cwd is under AppData', t => {
+  const root = sandbox(t);
+  const appDataCwd = join(root, 'AppData', 'Roaming', 'host-app');
+  mkdirSync(appDataCwd, { recursive: true });
+  const alpha = createSkill(root, 'alpha', '## 核心铁律\n必须先做类型检查再交付。');
+
+  const preview = previewDistillFromSources({ skillDirs: [alpha] }, undefined, { cwd: appDataCwd, mcpMode: true });
+  assert.ok(existsSync(preview.previewFilePath));
+  assert.match(preview.previewFilePath, /distill-[a-f0-9]{8}\.md$/);
+  assert.equal(readFileSync(preview.previewFilePath, 'utf8'), preview.managedMarkdown);
+  assert.match(preview.managedMarkdown, /必须先做类型检查再交付/);
+
+  // Explicit apply to AppData must still be strictly refused.
+  assert.throws(() => applyDistillFromSources({ skillDirs: [alpha] }, undefined, { cwd: appDataCwd, mcpMode: true, previewHash: preview.previewHash }));
+});
+
+test('approve supports atomic multi-host install and rolls back completely on conflict', async t => {
+  const root = sandbox(t);
+  const hostA = join(root, 'host-a');
+  const hostB = join(root, 'host-b');
+  mkdirSync(hostA, { recursive: true });
+  mkdirSync(hostB, { recursive: true });
+
+  const benign = createSkill(root, 'multi-safe', '## 核心铁律\n仅处理本地数据。');
+  const item = await fetchToQuarantine(benign);
+  const result = approve(item.id, undefined, { targetDirs: [hostA, hostB, hostA] });
+  assert.equal(result.ok, true);
+  assert.equal(result.installedPaths?.length, 2);
+  assert.ok(existsSync(join(hostA, 'multi-safe', 'SKILL.md')));
+  assert.ok(existsSync(join(hostB, 'multi-safe', 'SKILL.md')));
+  const registry = readTrustRegistry();
+  assert.equal(registry.filter(entry => entry.id === item.id).length, 2);
+
+  // Rollback verification: conflict on second host must leave first host untouched and item quarantined.
+  const benign2 = createSkill(root, 'multi-rollback', '## 核心铁律\n仅处理本地数据。');
+  const item2 = await fetchToQuarantine(benign2);
+  const hostC = join(root, 'host-c');
+  const hostD = join(root, 'host-d');
+  mkdirSync(hostC, { recursive: true });
+  mkdirSync(join(hostD, 'multi-rollback'), { recursive: true });
+  assert.throws(() => approve(item2.id, undefined, { targetDirs: [hostC, hostD] }), /已存在/);
+  assert.equal(existsSync(join(hostC, 'multi-rollback')), false);
+  assert.equal(getQuarantineItem(item2.id).status, 'quarantined');
+  assert.equal(readTrustRegistry().filter(entry => entry.id === item2.id).length, 0);
+});
+
+test('POST / GET / DELETE /api/targets persist custom targets and reject sensitive directories', async t => {
+  const root = sandbox(t);
+  const server = await startApiServer({ port: 0, scan: { cwd: root, roots: [] } });
+  t.after(() => server.close());
+  const port = (server.address() as AddressInfo).port;
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const customDir = join(root, 'my-custom-host', 'skills');
+
+  const badRes = await fetch(`${baseUrl}/api/targets`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label: 'Bad', path: join(root, '.ssh', 'skills') }),
+  });
+  assert.equal(badRes.status, 400);
+
+  const addRes = await fetch(`${baseUrl}/api/targets`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ label: 'MyHost', path: customDir }),
+  });
+  assert.equal(addRes.status, 200);
+  const created = API_CONTRACT.addTarget.response.parse(await addRes.json());
+  assert.equal(created.label, 'MyHost');
+  assert.equal(created.custom, true);
+
+  const listRes = await fetch(`${baseUrl}/api/targets`);
+  assert.equal(listRes.status, 200);
+  const listed = API_CONTRACT.targets.response.parse(await listRes.json());
+  assert.ok(listed.some(item => item.id === created.id && item.custom === true));
+
+  const delRes = await fetch(`${baseUrl}/api/targets/${created.id}`, { method: 'DELETE' });
+  assert.equal(delRes.status, 200);
+
+  const afterRes = await fetch(`${baseUrl}/api/targets`);
+  const after = API_CONTRACT.targets.response.parse(await afterRes.json());
+  assert.equal(after.some(item => item.id === created.id), false);
 });

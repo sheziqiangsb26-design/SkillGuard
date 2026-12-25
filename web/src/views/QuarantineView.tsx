@@ -7,6 +7,7 @@ import {
   ShieldAlert,
   Square,
   Trash2,
+  X,
 } from 'lucide-react';
 import { EmptyStateRow, GroupSectionTitle, MacModal, PageHeader } from '../components/Primitives';
 import { SkillDetailDrawer } from '../components/SkillDetailDrawer';
@@ -14,7 +15,7 @@ import { PillTag, StatusDot, ratingToDot } from '../components/StatusBadge';
 import type { InstallTarget, QuarantineItem, QuarantineSelection, RatingLevel, ScanReport } from '../types';
 
 type SubSkill = NonNullable<QuarantineItem['subSkills']>[number];
-type Approval = { id: string; targetDir: string; force?: boolean; subSkills?: string[] };
+type Approval = { id: string; targetDir?: string; targetDirs?: string[]; force?: boolean; subSkills?: string[] };
 
 const dangerous = (report: ScanReport) =>
   report.rating === 'danger' || report.hits.some((hit) => hit.isRedline);
@@ -39,6 +40,8 @@ export function QuarantineView({
   onFetch,
   onApprove,
   onPurge,
+  onAddTarget,
+  onDeleteTarget,
   onGoToDistill,
 }: {
   items: QuarantineItem[];
@@ -46,15 +49,21 @@ export function QuarantineView({
   onFetch: (source: string) => Promise<void>;
   onApprove: (approval: Approval) => Promise<void>;
   onPurge: (id: string) => Promise<void>;
+  onAddTarget?: (input: { label: string; path: string }) => Promise<InstallTarget>;
+  onDeleteTarget?: (id: string) => Promise<void>;
   onGoToDistill: (source: QuarantineSelection) => void;
 }) {
   const [sourceInput, setSourceInput] = useState('');
   const [fetching, setFetching] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [savingTarget, setSavingTarget] = useState(false);
   const [drawer, setDrawer] = useState<{ item: QuarantineItem; sub?: SubSkill } | null>(null);
   const [approval, setApproval] = useState<QuarantineItem | null>(null);
-  const [targetDir, setTargetDir] = useState('');
+  const [selectedTargetDirs, setSelectedTargetDirs] = useState<string[]>([]);
+  const [customDir, setCustomDir] = useState('');
+  const [customLabel, setCustomLabel] = useState('');
   const [showCustomDir, setShowCustomDir] = useState(false);
+  const [showAllTargets, setShowAllTargets] = useState(false);
   const [selectedMap, setSelectedMap] = useState<Record<string, string[]>>({});
   const [error, setError] = useState('');
 
@@ -97,9 +106,20 @@ export function QuarantineView({
   const isApprovalBundle = approval?.kind === 'bundle';
   const approvalSelected = approval ? getSelected(approval) : [];
   const force = Boolean(approval && !isApprovalBundle && dangerous(approval.report));
-  const canApprove = Boolean(
-    approval && targetDir.trim() && !busyId && (!isApprovalBundle || approvalSelected.length > 0),
+  const resolvedTargetDirs = Array.from(
+    new Set([
+      ...selectedTargetDirs,
+      ...(showCustomDir && customDir.trim() ? [customDir.trim()] : []),
+    ]),
   );
+  const targetCount = resolvedTargetDirs.length;
+  const canApprove = Boolean(
+    approval && targetCount > 0 && !busyId && !savingTarget && (!isApprovalBundle || approvalSelected.length > 0),
+  );
+  const detectedTargets = targets.filter((t) => t.exists || t.custom);
+  const undetectedTargets = targets.filter((t) => !t.exists && !t.custom);
+  const visibleTargets =
+    showAllTargets || detectedTargets.length === 0 ? targets : detectedTargets;
   const report = drawer?.sub?.report ?? drawer?.item.report;
   const drawerSource = drawer && { quarantineId: drawer.item.id, subSkill: drawer.sub?.subId };
 
@@ -121,10 +141,56 @@ export function QuarantineView({
 
   function openApproval(item: QuarantineItem) {
     setError('');
-    setShowCustomDir(false);
+    setShowCustomDir(targets.length === 0);
+    setShowAllTargets(false);
+    setCustomDir('');
+    setCustomLabel('');
     const preferred = targets.find((t) => t.exists) ?? targets[0];
-    setTargetDir(preferred?.path ?? '');
+    setSelectedTargetDirs(preferred ? [preferred.path] : []);
     setApproval(item);
+  }
+
+  function toggleTargetDir(path: string) {
+    setSelectedTargetDirs((prev) =>
+      prev.includes(path) ? prev.filter((p) => p !== path) : [...prev, path],
+    );
+  }
+
+  async function saveCustomHost() {
+    if (!onAddTarget || savingTarget) return;
+    const label = customLabel.trim();
+    const path = customDir.trim();
+    if (!label || !path) {
+      setError('请填写自定义宿主名称和绝对路径。');
+      return;
+    }
+    setError('');
+    setSavingTarget(true);
+    try {
+      const created = await onAddTarget({ label, path });
+      setSelectedTargetDirs((prev) => (prev.includes(created.path) ? prev : [...prev, created.path]));
+      setCustomLabel('');
+      setCustomDir('');
+      setShowCustomDir(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存自定义宿主失败。');
+    } finally {
+      setSavingTarget(false);
+    }
+  }
+
+  async function removeCustomHost(target: InstallTarget) {
+    if (!onDeleteTarget || savingTarget) return;
+    setError('');
+    setSavingTarget(true);
+    try {
+      await onDeleteTarget(target.id);
+      setSelectedTargetDirs((prev) => prev.filter((p) => p !== target.path));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '删除自定义宿主失败。');
+    } finally {
+      setSavingTarget(false);
+    }
   }
 
   async function install() {
@@ -134,7 +200,8 @@ export function QuarantineView({
     try {
       await onApprove({
         id: approval.id,
-        targetDir: targetDir.trim(),
+        targetDir: resolvedTargetDirs[0],
+        targetDirs: resolvedTargetDirs,
         force,
         ...(isApprovalBundle ? { subSkills: approvalSelected } : {}),
       });
@@ -523,11 +590,11 @@ export function QuarantineView({
             >
               {busyId
                 ? '安装中'
-                : force
-                  ? '强制放行'
-                  : isApprovalBundle
-                    ? `安装所选 (${approvalSelected.length})`
-                    : '确认安装'}
+                : targetCount === 0
+                  ? '请选择宿主'
+                  : force
+                    ? `强制安装到 ${targetCount} 个宿主`
+                    : `安装到 ${targetCount} 个宿主`}
             </button>
           </>
         }
@@ -586,42 +653,84 @@ export function QuarantineView({
             </div>
           ) : null}
 
-          <div className="space-y-2">
-            <label className="block text-[12px] text-[#6E6E73]">目标宿主</label>
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-[12px] text-[#6E6E73]">目标宿主</label>
+              {targetCount > 0 ? (
+                <span className="font-mono tabular-nums text-[11.5px] text-[#0071E3]">
+                  {`已选 ${targetCount}`}
+                </span>
+              ) : null}
+            </div>
             {targets.length > 0 ? (
               <div className="flex flex-wrap gap-1.5">
-                {targets.map((target) => {
-                  const selected = targetDir.trim() === target.path;
+                {visibleTargets.map((target) => {
+                  const selected = selectedTargetDirs.includes(target.path);
                   return (
-                    <button
+                    <div
                       key={target.id}
-                      type="button"
-                      disabled={Boolean(busyId)}
-                      onClick={() => {
-                        setTargetDir(target.path);
-                        setShowCustomDir(false);
-                      }}
-                      className={`inline-flex items-center gap-1.5 rounded-[7px] border px-2.5 h-[28px] text-[12px] font-medium transition-colors ${
+                      className={`inline-flex items-center rounded-[7px] border transition-colors ${
                         selected
                           ? 'bg-[#0071E3] border-[#0071E3] text-white'
-                          : target.exists
-                            ? 'bg-white border-black/[0.12] text-[#1D1D1F] hover:bg-black/[0.03]'
-                            : 'bg-[#F5F5F7] border-black/[0.08] text-[#6E6E73] hover:bg-black/[0.05]'
+                          : 'bg-white border-black/[0.12] text-[#1D1D1F] hover:bg-black/[0.03]'
                       }`}
                     >
-                      <span
-                        className={`h-1.5 w-1.5 rounded-full ${
-                          selected
-                            ? 'bg-white'
-                            : target.exists
-                              ? 'bg-[#34C759]'
-                              : 'bg-[#AEAEB2]'
+                      <button
+                        type="button"
+                        role="checkbox"
+                        aria-checked={selected}
+                        disabled={Boolean(busyId) || savingTarget}
+                        onClick={() => toggleTargetDir(target.path)}
+                        title={target.path}
+                        className={`inline-flex items-center gap-1.5 h-[28px] text-[12px] font-medium ${
+                          target.custom && onDeleteTarget ? 'pl-2.5 pr-1.5' : 'px-2.5'
                         }`}
-                      />
-                      <span>{target.label}</span>
-                    </button>
+                      >
+                        {selected ? (
+                          <CheckSquare className="h-3.5 w-3.5 shrink-0 text-white" />
+                        ) : (
+                          <Square className="h-3.5 w-3.5 shrink-0 text-[#86868B]" />
+                        )}
+                        <span>{target.label}</span>
+                        {target.exists ? (
+                          <span
+                            className={`text-[10.5px] font-normal px-1 rounded-[4px] ${
+                              selected
+                                ? 'bg-white/20 text-white'
+                                : 'bg-[#F2F2F7] text-[#6E6E73]'
+                            }`}
+                          >
+                            已装
+                          </span>
+                        ) : null}
+                      </button>
+                      {target.custom && onDeleteTarget ? (
+                        <button
+                          type="button"
+                          aria-label={`删除 ${target.label}`}
+                          disabled={Boolean(busyId) || savingTarget}
+                          onClick={() => void removeCustomHost(target)}
+                          className={`inline-flex items-center justify-center h-[28px] w-[22px] rounded-r-[6px] transition-colors ${
+                            selected
+                              ? 'text-white/80 hover:text-white hover:bg-white/15'
+                              : 'text-[#86868B] hover:text-[#C41E14] hover:bg-black/[0.05]'
+                          }`}
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      ) : null}
+                    </div>
                   );
                 })}
+                {undetectedTargets.length > 0 && detectedTargets.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowAllTargets((v) => !v)}
+                    className="inline-flex items-center h-[28px] px-2 rounded-[7px] text-[11.5px] text-[#6E6E73] hover:text-[#1D1D1F] hover:bg-black/[0.04]"
+                  >
+                    {showAllTargets ? '收起未检测' : `更多 (${undetectedTargets.length})`}
+                  </button>
+                ) : null}
               </div>
             ) : null}
 
@@ -634,13 +743,34 @@ export function QuarantineView({
                 其他目录
               </button>
             ) : (
-              <input
-                value={targetDir}
-                onChange={(e) => setTargetDir(e.target.value)}
-                placeholder="本机技能根目录绝对路径"
-                aria-label="目标安装路径"
-                className="macos-input w-full font-mono text-[12px]"
-              />
+              <div className="space-y-2 rounded-[8px] border border-[#E5E5EA] bg-[#FAFAFC] p-2.5">
+                <input
+                  value={customDir}
+                  onChange={(e) => setCustomDir(e.target.value)}
+                  placeholder="本机技能根目录绝对路径"
+                  aria-label="目标安装路径"
+                  className="macos-input w-full font-mono text-[12px]"
+                />
+                {onAddTarget ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      value={customLabel}
+                      onChange={(e) => setCustomLabel(e.target.value)}
+                      placeholder="名称（如 我的宿主）"
+                      aria-label="自定义宿主名称"
+                      className="macos-input flex-1 min-w-[140px] text-[12px]"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingTarget || !customLabel.trim() || !customDir.trim()}
+                      onClick={() => void saveCustomHost()}
+                      className="macos-btn-secondary shrink-0 !h-[30px] text-[12px]"
+                    >
+                      {savingTarget ? '保存中' : '保存为常用宿主'}
+                    </button>
+                  </div>
+                ) : null}
+              </div>
             )}
           </div>
 

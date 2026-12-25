@@ -215,8 +215,12 @@ function verifiedSkill(payload: string, expected: ScanReport, sub?: SubSkill) {
 
 export class QuarantineApprovalRefusal extends LocalError {}
 
-// targetDir is the approved Skills root. Keep each sub-skill's own trust baseline.
-export function approve(id: string, targetDir: string, options: { force?: boolean; subSkills?: string[] } = {}) {
+// targetDir / options.targetDirs are approved Skills roots. Keep each sub-skill's own trust baseline.
+export function approve(
+  id: string,
+  targetDir: string | undefined,
+  options: { force?: boolean; subSkills?: string[]; targetDirs?: string[] } = {},
+) {
   const { home, trustRegistry } = getPaths();
   return locked(trustRegistry, () => {
     const item = getQuarantineItem(id);
@@ -231,48 +235,94 @@ export function approve(id: string, targetDir: string, options: { force?: boolea
     if (sources.some(source => source.dangerous) && (isBundle || options.force !== true)) {
       throw new QuarantineApprovalRefusal(isBundle ? '危险子技能已独立锁定，无法放行。' : '危险技能需要本地人工确认并指定 --force。');
     }
-    if (!isAbsolute(targetDir) || /^[\\/]{2}/.test(targetDir)) throw new LocalError('安装目标必须是本机技能目录的绝对路径。');
-    const target = checkedPath(targetDir);
-    if (target === parse(target).root || within(home, target) || target.split(/[\\/]/).some(s => /^(?:\.git|\.ssh|startup)$/i.test(s))) {
-      throw new LocalError('安装目标目录不安全。');
+    const rawTargets = [...(options.targetDirs ?? []), ...(targetDir?.trim() ? [targetDir] : [])]
+      .map(dir => dir.trim())
+      .filter(Boolean);
+    if (!rawTargets.length) throw new LocalError('请至少指定一个目标安装目录。');
+    const targets: string[] = [];
+    const seenTargets = new Set<string>();
+    for (const rawTarget of rawTargets) {
+      if (!isAbsolute(rawTarget) || /^[\\/]{2}/.test(rawTarget)) {
+        throw new LocalError('安装目标必须是本机技能目录的绝对路径。');
+      }
+      const target = checkedPath(rawTarget);
+      if (target === parse(target).root || within(home, target) || target.split(/[\\/]/).some(s => /^(?:\.git|\.ssh|startup)$/i.test(s))) {
+        throw new LocalError('安装目标目录不安全。');
+      }
+      const key = pathKey(target);
+      if (!seenTargets.has(key)) {
+        seenTargets.add(key);
+        targets.push(target);
+      }
     }
     const previous = readTrustRegistry();
-    const occupiedNames = new Set(existsSync(target) ? readdirSync(target).map(canonicalName) : []);
-    const installedPaths = sources.map(({ report }) => {
-      const name = safeName(report.skillName);
-      if (name.startsWith('.') || /^(?:hooks|startup|authorized_keys)$/i.test(name)) throw new LocalError('技能名称不适合直接安装。');
-      const path = checkedPath(join(target, name));
-      const key = canonicalName(name);
-      if (within(home, path) || occupiedNames.has(key) || existsSync(path)) throw new LocalError('安装目标已存在或不可用。');
-      occupiedNames.add(key);
-      if (previous.some(entry => pathKey(entry.installedPath) === pathKey(path))) throw new LocalError('安装目标已有信任记录。');
-      return path;
-    });
-    ensureDir(target);
+    const planned: Array<{
+      target: string;
+      source: (typeof sources)[number];
+      sub?: SubSkill;
+      installedPath: string;
+      stagingPath: string;
+    }> = [];
+    for (const target of targets) {
+      const occupiedNames = new Set(existsSync(target) ? readdirSync(target).map(canonicalName) : []);
+      for (const [i, source] of sources.entries()) {
+        const name = safeName(source.report.skillName);
+        if (name.startsWith('.') || /^(?:hooks|startup|authorized_keys)$/i.test(name)) {
+          throw new LocalError('技能名称不适合直接安装。');
+        }
+        const path = checkedPath(join(target, name));
+        const key = canonicalName(name);
+        if (within(home, path) || occupiedNames.has(key) || existsSync(path)) {
+          throw new LocalError('安装目标已存在或不可用。');
+        }
+        occupiedNames.add(key);
+        if (previous.some(entry => pathKey(entry.installedPath) === pathKey(path))) {
+          throw new LocalError('安装目标已有信任记录。');
+        }
+        planned.push({
+          target,
+          source,
+          sub: selected[i],
+          installedPath: path,
+          stagingPath: join(target, '.skillguard-' + randomUUID()),
+        });
+      }
+    }
+    for (const target of targets) ensureDir(target);
     const approvedAt = new Date().toISOString();
     const created: string[] = [];
-    const staging = sources.map(() => join(target, '.skillguard-' + randomUUID()));
     let persisted = false;
     const existingRegistry = existsSync(trustRegistry);
     try {
-      for (const [i, source] of sources.entries()) {
-        copyTree(source.directory, staging[i]);
-        if (trustSnapshot(staging[i]).sha256 !== source.report.sha256) throw new LocalError('暂存副本哈希与扫描结果不一致。');
+      for (const plan of planned) {
+        copyTree(plan.source.directory, plan.stagingPath);
+        if (trustSnapshot(plan.stagingPath).sha256 !== plan.source.report.sha256) {
+          throw new LocalError('暂存副本哈希与扫描结果不一致。');
+        }
       }
-      const entries = installedPaths.map((installedPath, i): TrustEntry => {
-        if (lstatSync(installedPath, { throwIfNoEntry: false })) throw new LocalError('安装目标已被占用。');
-        renameSync(staging[i], installedPath);
-        created.push(installedPath);
-        const snapshot = trustSnapshot(installedPath);
-        if (snapshot.sha256 !== sources[i].report.sha256) throw new LocalError('安装副本哈希与扫描结果不一致。');
-        return { installedPath, id: selected[i]?.subId ?? id, approvedAt, ...snapshot };
+      const entries = planned.map((plan): TrustEntry => {
+        if (lstatSync(plan.installedPath, { throwIfNoEntry: false })) {
+          throw new LocalError('安装目标已被占用。');
+        }
+        renameSync(plan.stagingPath, plan.installedPath);
+        created.push(plan.installedPath);
+        const snapshot = trustSnapshot(plan.installedPath);
+        if (snapshot.sha256 !== plan.source.report.sha256) {
+          throw new LocalError('安装副本哈希与扫描结果不一致。');
+        }
+        return { installedPath: plan.installedPath, id: plan.sub?.subId ?? id, approvedAt, ...snapshot };
       });
       persist([...previous, ...entries]);
       persisted = true;
       const subSkills = item.subSkills?.map(skill => selected.includes(skill) ? { ...skill, status: 'approved' as const } : skill);
       const status = subSkills?.some(skill => skill.status === 'quarantined') ? 'quarantined' : 'approved';
+      const installedPaths = planned.map(plan => plan.installedPath);
       save(isBundle ? { ...item, status, subSkills } : { ...item, status, targetInstallDir: installedPaths[0] });
-      return { ok: true as const, installedPath: installedPaths[0], ...(isBundle ? { installedPaths } : {}) };
+      return {
+        ok: true as const,
+        installedPath: installedPaths[0],
+        ...(isBundle || targets.length > 1 ? { installedPaths } : {}),
+      };
     } catch (error) {
       for (const path of created.reverse()) rmSync(path, { recursive: true, force: true });
       if (persisted) {
@@ -281,7 +331,7 @@ export function approve(id: string, targetDir: string, options: { force?: boolea
       }
       throw error;
     } finally {
-      for (const path of staging) rmSync(path, { recursive: true, force: true });
+      for (const plan of planned) rmSync(plan.stagingPath, { recursive: true, force: true });
     }
   });
 }

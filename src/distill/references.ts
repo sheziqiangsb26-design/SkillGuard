@@ -26,6 +26,16 @@ export function hasLocalReference(line: string) {
   });
 }
 
+function isInvalidLocalRef(ref: string): boolean {
+  if (/[<>*?:|"{}]/.test(ref)) return true;
+  const parts = ref.split('/');
+  for (const part of parts) {
+    if (!part) return true;
+    if (part !== '.' && part !== '..' && /[. ]$/.test(part)) return true;
+  }
+  return false;
+}
+
 function referencePaths(path: string, dir: string, text: string) {
   const paths = new Set<string>();
   let fence = '';
@@ -41,6 +51,7 @@ function referencePaths(path: string, dir: string, text: string) {
       const ref = pathToken(match[0]);
       if (!markdownFile.test(ref) || !(localPath.test(ref) || (path !== resolve(dir, 'SKILL.md') && bareFile.test(ref)))) continue;
       if (isAbsolute(ref)) throw new LocalError('蒸馏参考文件必须位于当前技能目录内。');
+      if (isInvalidLocalRef(ref)) continue;
       const target = resolve(rootFolder.test(ref) ? dir : dirname(path), ref);
       if (!within(dir, target)) throw new LocalError('蒸馏参考文件路径越界。');
       if (rootFolder.test(relative(dir, target).split(sep).join('/'))) paths.add(target);
@@ -124,11 +135,12 @@ export function readReferenceRules(dir: string, manifest: string, budget: number
       const stat = lstatSync(target, { throwIfNoEntry: false });
       if (!stat) continue;
       if (!stat.isFile()) throw new LocalError('蒸馏参考路径必须是常规 Markdown 文件。');
-      if (stat.size > budget - bytes) throw new LocalError('蒸馏参考资料超过 256 KiB 总预算。');
+      if (stat.size > budget - bytes) continue;
       const data = readOptional(target)!;
       const value = data.toString('utf8');
-      if (!data.equals(Buffer.from(value)) || value.includes('\0')) throw new LocalError('蒸馏参考资料必须是 UTF-8 文本。');
-      if ((bytes += data.length) > budget) throw new LocalError('蒸馏参考资料超过 256 KiB 总预算。');
+      if (!data.equals(Buffer.from(value)) || value.includes('\0')) continue;
+      if (bytes + data.length > budget) continue;
+      bytes += data.length;
       sourceTokens += estimateTokens(value);
       files.push({ path: target, bytes: data });
       const relPath = relative(dir, target).split(sep).join('/');

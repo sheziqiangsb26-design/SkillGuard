@@ -265,10 +265,11 @@ export interface ApproveResponse {
 }
 
 export interface InstallTarget {
-  id: 'antigravity' | 'codex' | 'claude' | 'orca' | 'cursor';
+  id: string;
   label: string;
   path: string;
   exists: boolean;
+  custom?: boolean;
 }
 
 export type ViewKey = 'skills' | 'quarantine' | 'audit' | 'canary' | 'distill';

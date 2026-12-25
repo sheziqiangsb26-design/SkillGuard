@@ -11,6 +11,7 @@
 ## 经验与规则
 - 路径一（私人定制蒸馏）：“把我在上面和这个 Skill 改出来的私人定制/偏好蒸馏出来” → 提炼真实纠偏与偏好为 draftRules，配对应 skillName 调 preview_rule_distill（自动合并本机同名非红线源 Skill 的核心规则，置顶“用户确认的纠偏”）。
 - 路径二（多技能合并蒸馏）：“把 A + B 两个 Skill 合并蒸馏给我看” → 传 skillDirs（或 quarantineId 与 subSkill）调 preview_rule_distill，在对话返回完整可读 Markdown 与可点开的本地 `.md` 预览文件链接。
+- 中文审阅 → 英文落盘：当中文用户蒸馏英文技能时，预览阶段在同一条回复内直接提供精简中文审阅对照版、本地 `.md` 预览链接与英文原版 `previewHash`（避免二次追问翻译）；用户确认落盘时，默认采用精炼英文版（高遵循度且省 Token，除非用户显式要求中文）。
 - 用户确认满意后，用相同参数和 previewHash 调 apply_rule_distill（支持显式指定目标规则文件，仅限工作区白名单），自动备份、复扫落盘并归档。backupPath 可交给 rollback_rule_distill。
 - 明确要求单独记经验时可用 record_skill_lesson。项目范围为默认值。
 

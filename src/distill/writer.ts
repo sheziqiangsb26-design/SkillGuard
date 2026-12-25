@@ -380,10 +380,29 @@ function conversationSelection(input: DistillSources, draft: ReturnType<typeof c
 
 export function previewDistillFromSources(input: DistillSources, targetPath?: string, options: DistillOptions = {}) {
   const cwd = options.cwd ?? process.cwd();
-  const target = options.mcpMode || input.draftRules ? managedTarget(cwd, targetPath) : projectTarget(cwd, targetPath);
+  const explicitTarget = Boolean(targetPath?.trim());
+  let target: string;
+  let original: Buffer | undefined;
+  let purePreview = false;
+  if (options.mcpMode || input.draftRules) {
+    try {
+      target = managedTarget(cwd, targetPath);
+      original = readOptional(target);
+    } catch (error) {
+      if (!explicitTarget && error instanceof DistillRefusal) {
+        target = resolve(cwd, 'AGENTS.md');
+        original = undefined;
+        purePreview = true;
+      } else {
+        throw error;
+      }
+    }
+  } else {
+    target = projectTarget(cwd, targetPath);
+    original = readOptional(target);
+  }
   if (input.draftRules) {
     const draft = cleanDraft(input.skillName ?? '', input.draftRules);
-    const original = readOptional(target);
     const { selection, conflicts, unresolved } = conversationSelection(input, draft,
       draftLessons(cwd, draft.skillName, input.lessonIds), original, options);
     const preview = previewSelection(target, original, selection);
@@ -392,7 +411,7 @@ export function previewDistillFromSources(input: DistillSources, targetPath?: st
   }
   const analysis = analyzeDistillSources(input, options);
   const cards = checkedSelection(analysis, input, false);
-  const preview = previewSelection(targetFile(target), readOptional(target), { cards, sourceHash: analysis.sourceHash });
+  const preview = previewSelection(purePreview ? target : targetFile(target), original, { cards, sourceHash: analysis.sourceHash });
   const previewFilePath = savePreviewFile(preview.previewHash, preview.managedMarkdown);
   return { ...preview, previewFilePath, analysis, conflicts: [],
     unresolved: analysis.cards.some(card => card.bucket === 'conflict') };

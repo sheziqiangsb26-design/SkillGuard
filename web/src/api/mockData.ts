@@ -838,4 +838,8 @@ export const INITIAL_MOCK_TARGETS: InstallTarget[] = [
   { id: 'claude', label: 'Claude', path: '~/.claude/skills', exists: false },
   { id: 'orca', label: 'Orca', path: '~/.agents/skills', exists: true },
   { id: 'cursor', label: 'Cursor', path: '~/.cursor/rules', exists: false },
+  { id: 'windsurf', label: 'Windsurf', path: '~/.codeium/windsurf/memories', exists: false },
+  { id: 'dsh', label: 'DeepSeek Harness', path: '~/.dsh/skills', exists: false },
+  { id: 'workbuddy', label: 'WorkBuddy', path: '~/.workbuddy/skills', exists: false },
+  { id: 'openclaw', label: 'OpenClaw', path: '~/.openclaw/skills', exists: false },
 ];

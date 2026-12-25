@@ -166,8 +166,15 @@ export interface Whitelist {
   paths: string[];
 }
 
+export interface CustomTarget {
+  id: string;
+  label: string;
+  path: string;
+}
+
 export interface SkillGuardConfig {
   canaryProfiles?: CanaryProfile[];
+  customTargets?: CustomTarget[];
   whitelist: Whitelist;
   semanticReview: boolean;
   apiUrl?: string;

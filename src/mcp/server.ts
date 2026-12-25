@@ -9,7 +9,7 @@ import { watchdog } from '../audit/watchdog.ts';
 import { runCanary, type CanaryOptions } from '../canary/runner.ts';
 import { createSessionChallenge, sessionScope, submissionSchema, submitSessionChallenge } from '../canary/session-canary.ts';
 import { canarySampleCount, draftRulesSchema, lessonIdsSchema, lessonInputSchema, previewHashSchema, skillDirsSchema, subSkillSelectorsSchema, type SkillLesson } from '../core/api-contract.ts';
-import { canaryLabel } from '../core/config.ts';
+import { canaryLabel, loadConfig } from '../core/config.ts';
 import { LocalError } from '../core/local-error.ts';
 import { discoverInstallTargets } from '../core/paths.ts';
 import type { CanaryRunResult, QuarantineItem, ScanReport } from '../core/types.ts';
@@ -174,22 +174,31 @@ const tools = {
         ...pending.slice(0, 3).map(item => quarantineLine(item, quarantineReports(item).root.name)),
         ...(pending.length ? ['可按隔离编号查看子项。'] : []));
     }),
-  approve_quarantine: tool('用户确认后放行安全隔离项，支持传 host（antigravity/codex/claude/orca/cursor）免填路径，不支持强制安装。',
+  approve_quarantine: tool('用户确认后放行安全隔离项，支持传 host 或 hosts（antigravity/codex/claude/orca/cursor/windsurf/dsh/workbuddy/openclaw 或自定义宿主）免填路径，不支持强制安装。',
     z.strictObject({
       id,
-      host: z.enum(['antigravity', 'codex', 'claude', 'orca', 'cursor']).optional(),
+      host: z.string().min(1).max(64).optional(),
+      hosts: z.array(z.string().min(1).max(64)).min(1).max(32).optional(),
       targetDir: path.optional(),
       subSkills: subSkillSelectorsSchema.optional(),
-    }).refine(value => Boolean(value.host) || Boolean(value.targetDir), { message: '请指定 host 或 targetDir。' }), false, input => {
-      let resolvedDir = input.targetDir;
-      if (!resolvedDir && input.host) {
-        const match = discoverInstallTargets().find(target => target.id === input.host);
-        if (!match) throw new LocalError('未找到指定宿主安装目录。');
-        resolvedDir = match.path;
-      }
-      const result = approve(input.id, resolvedDir!, { subSkills: input.subSkills });
+    }).refine(value => Boolean(value.host) || Boolean(value.hosts?.length) || Boolean(value.targetDir), { message: '请指定 host、hosts 或 targetDir。' }), false, input => {
+      const allTargets = discoverInstallTargets(undefined, loadConfig().customTargets);
+      const resolveHost = (name: string) => {
+        const lower = name.trim().toLowerCase();
+        const match = allTargets.find(target => target.id.toLowerCase() === lower || target.label.toLowerCase() === lower);
+        if (!match) throw new LocalError('未找到指定宿主安装目录：' + name);
+        return match.path;
+      };
+      const targetDirs = [
+        ...(input.hosts?.map(resolveHost) ?? []),
+        ...(input.host ? [resolveHost(input.host)] : []),
+      ];
+      const result = approve(input.id, input.targetDir, {
+        subSkills: input.subSkills,
+        ...(targetDirs.length ? { targetDirs } : {}),
+      });
       const installedCount = result.installedPaths?.length ?? 1;
-      return reply({ ok: true, itemId: input.id, installedCount, targetDir: resolvedDir },
+      return reply({ ok: true, itemId: input.id, installedCount, ...(input.targetDir ? { targetDir: input.targetDir } : {}), ...(result.installedPaths ? { installedPaths: result.installedPaths } : {}) },
         '已安装 ' + installedCount + ' 项并登记信任基线。', '隔离编号 ' + input.id + '。');
     }),
   purge_quarantine: tool('用户确认后永久删除隔离副本。', z.strictObject({ id }), false, input =>
@@ -221,7 +230,7 @@ const tools = {
   }),
   submit_session_canary: tool('提交盲测，answers 为题目编号到答案字符串的映射或顺序数组。',
     submissionSchema, false, input => battle(submitSessionChallenge(input))),
-  preview_rule_distill: tool('在对话预览托管规则草案、可点击本地 Markdown 预览文件与差异。可仅传 draftRules 与 skillName；也支持非危险隔离项。',
+  preview_rule_distill: tool('在对话预览托管规则草案、可点击本地 Markdown 预览文件与差异。可仅传 draftRules 与 skillName；也支持非危险隔离项。中文用户蒸馏英文技能时，同回合附精简中文审阅对照并保留英文原版 previewHash，确认后默认落盘精炼英文版（除非用户指定写中文）。',
     distillArgs, true, ({ skillDir, targetPath, ...input }, options) => {
       const { previewHash, previewFilePath, targetPath: resolvedTarget, estimatedTokens, managedMarkdown, reviewDiff, conflicts, unresolved } =
         previewDistillFromSources(

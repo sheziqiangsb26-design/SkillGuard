@@ -6,7 +6,7 @@ import { z } from 'zod';
 import { watchdog } from '../audit/watchdog.ts';
 import { loadCanaryHistory, runCanary, type CanaryOptions } from '../canary/runner.ts';
 import { API_CONTRACT, type ApiEndpoint, type ApiRequest, type ApiResponse } from '../core/api-contract.ts';
-import { getWhitelist, loadConfig, saveConfig, updateWhitelist } from '../core/config.ts';
+import { addCustomTarget, getWhitelist, loadConfig, removeCustomTarget, saveConfig, updateWhitelist } from '../core/config.ts';
 import { LocalError } from '../core/local-error.ts';
 import { dashboardScope, discoverInstallTargets } from '../core/paths.ts';
 import { within } from '../core/storage.ts';
@@ -97,7 +97,7 @@ function makeHandlers(options: ApiOptions): Handlers {
     quarantine: listQuarantineItems,
     fetch: input => fetchToQuarantine(input.source),
     approve: input => {
-      const result = approve(input.id, input.targetDir, { force: input.force, subSkills: input.subSkills });
+      const result = approve(input.id, input.targetDir, { force: input.force, subSkills: input.subSkills, targetDirs: input.targetDirs });
       invalidate();
       return result;
     },
@@ -118,7 +118,19 @@ function makeHandlers(options: ApiOptions): Handlers {
     updateCanaryProfiles: profiles => saveConfig({ ...loadConfig(), canaryProfiles: profiles }).canaryProfiles!,
     canaryRun: input => runCanary({ ...options.canary, ...input }),
     health: () => ({ app: 'skillguard', version, pid: process.pid, projectKey }),
-    targets: () => discoverInstallTargets(),
+    targets: () => discoverInstallTargets(undefined, loadConfig().customTargets),
+    addTarget: input => {
+      const created = addCustomTarget(input);
+      return discoverInstallTargets(undefined, loadConfig().customTargets).find(item => item.id === created.id) ?? {
+        ...created,
+        exists: false,
+        custom: true,
+      };
+    },
+    deleteTarget: input => {
+      removeCustomTarget(input.id);
+      return { ok: true as const };
+    },
     analyze: input => 'quarantineId' in input ? analyzeDistillSources(input, options.scan) :
       'skillDir' in input ? analyzeSkill(input.skillDir, options.scan) : analyzeSkills(input.skillDirs, options.scan),
     preview: input => {
